@@ -28,6 +28,7 @@ typedef struct {
     char entry[64];
     char description[160];
     bool marker;
+    bool center;
 } manifest_t;
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -72,6 +73,7 @@ static bool parse_manifest(const char *text, manifest_t *m)
         else if (!strcasecmp(key, "version")) snprintf(m->version, sizeof(m->version), "%s", val);
         else if (!strcasecmp(key, "entry")) snprintf(m->entry, sizeof(m->entry), "%s", val);
         else if (!strcasecmp(key, "description") || !strcasecmp(key, "desc")) snprintf(m->description, sizeof(m->description), "%s", val);
+        else if (!strcasecmp(key, "center") || !strcasecmp(key, "display")) m->center = (!strcasecmp(val, "1") || !strcasecmp(val, "true") || !strcasecmp(val, "center") || !strcasecmp(val, "yes"));
     }
     return m->marker;
 }
@@ -313,6 +315,7 @@ int wo_scan_installed(wo_app_t *out, int max_apps)
         snprintf(a->version, sizeof(a->version), "%s", m.version);
         snprintf(a->entry, sizeof(a->entry), "%s", m.entry);
         snprintf(a->description, sizeof(a->description), "%s", m.description);
+        a->center = m.center;
     }
     free(ents);
     return count;

@@ -622,25 +622,27 @@ static esp_err_t h_run_app(httpd_req_t *req)
 {
     char id[64];
     if (!get_param(req, "id", id, sizeof(id))) return send_text(req, "ERR: missing id");
-    wo_app_t apps[32];
+    wo_app_t *apps = malloc(sizeof(wo_app_t) * 32);
+    if (!apps) return send_text(req, "ERR: out of memory");
     int n = wo_scan_installed(apps, 32);
     for (int i = 0; i < n; i++) {
         if (!strcmp(apps[i].id, id)) {
             char path[256];
             snprintf(path, sizeof(path), "/apps/%s/%s", apps[i].id, apps[i].entry);
-            if (!files_exists(path)) return send_text(req, "ERR: app entry missing");
+            if (!files_exists(path)) { free(apps); return send_text(req, "ERR: app entry missing"); }
             char *out = malloc(12288);
-            if (!out) return send_text(req, "ERR: out of memory");
+            if (!out) { free(apps); return send_text(req, "ERR: out of memory"); }
             bool rb = false;
             char cwd_before[4] = "/";
             shell_run_file(path, out, 12288, &rb);
             esp_err_t err = send_text(req, out);
-            free(out);
+            free(out); free(apps);
             if (rb) sys_reboot_later(500);
             (void)cwd_before;
             return err;
         }
     }
+    free(apps);
     return send_text(req, "ERR: app not found");
 }
 

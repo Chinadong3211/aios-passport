@@ -91,6 +91,7 @@ typedef struct {
     int ds_scroll;
     bool lock_clock;
     bool volume_edit;
+    bool center_text;
     int bat_soc;
     int64_t last_active_us;
     char cwd[256];
@@ -570,13 +571,15 @@ static void load_wallpapers(void)
 static void load_apps(void)
 {
     ui.nitems = 0;
-    wo_app_t apps[32];
+    wo_app_t *apps = malloc(sizeof(wo_app_t) * 32);
+    if (!apps) { add_placeholder("（内存不足）"); return; }
     int n = wo_scan_installed(apps, 32);
     for (int i = 0; i < n && ui.nitems < UI_MAX_ITEMS; i++) {
         char label[96]; snprintf(label, sizeof(label), "%s%s%s", apps[i].name,
                                  apps[i].version[0] ? " " : "", apps[i].version);
         set_item(ui.nitems++, label, apps[i].id, IK_APP, true, 0);
     }
+    free(apps);
     if (!ui.nitems) add_placeholder("（还没有安装 .wo 应用）");
     if (ui.sel >= ui.nitems) ui.sel = ui.nitems - 1;
 }
@@ -696,6 +699,7 @@ static void reload_current_list(void)
 static void text_reset(const char *title, ui_mode_t ret_mode, int ret_app)
 {
     snprintf(ui.title, sizeof(ui.title), "%s", title ? title : "");
+    ui.center_text = false;
     ui.text_scroll = 0;
     ui.return_mode = ret_mode;
     ui.return_app = ret_app;
@@ -714,6 +718,7 @@ static void append_text(char *buf, size_t cap, size_t *len, const char *fmt, ...
 /* ------------------------------ text apps ------------------------------ */
 static void open_text_app(int app)
 {
+    ui.center_text = false;
     snprintf(ui.title, sizeof(ui.title), "%s", app_icon_meta[app].label);
     ui.text[0] = 0;
     ui.text_scroll = 0;
@@ -835,6 +840,18 @@ static void run_script_and_show(const char *logical, const char *title)
     text_reset(title, UI_LIST, ui.app);
     if (rb) sys_reboot_later(600);
     aios_log("run %s", logical);
+}
+
+static void run_script_and_show_center(const char *logical, const char *title)
+{
+    bool rb = false;
+    ui.text[0] = 0;
+    shell_run_file(logical, ui.text, UI_TEXT_CAP, &rb);
+    if (!ui.text[0]) snprintf(ui.text, UI_TEXT_CAP, "hello world");
+    text_reset(title, UI_LIST, ui.app);
+    ui.center_text = true;
+    if (rb) sys_reboot_later(600);
+    aios_log("run center app %s", logical);
 }
 
 static void install_and_show(const char *logical)
@@ -963,14 +980,22 @@ static void ui_activate_item(void)
         break;
     case APP_APPS:
         if (it->kind == IK_APP && it->value[0]) {
-            wo_app_t apps[32];
+            wo_app_t *apps = malloc(sizeof(wo_app_t) * 32);
+            if (!apps) { show_result("应用", "内存不足。", UI_LIST, APP_APPS); break; }
             int n = wo_scan_installed(apps, 32);
             for (int i = 0; i < n; i++) if (!strcmp(apps[i].id, it->value)) {
-                char path[300]; snprintf(path, sizeof(path), "/apps/%s/%s", apps[i].id, apps[i].entry);
-                if (files_exists(path)) run_script_and_show(path, apps[i].name);
-                else show_result("应用", "应用入口脚本不存在。", UI_LIST, APP_APPS);
+                char path[300], title[64];
+                bool center = apps[i].center;
+                snprintf(path, sizeof(path), "/apps/%s/%s", apps[i].id, apps[i].entry);
+                snprintf(title, sizeof(title), "%s", apps[i].name);
+                free(apps); apps = NULL;
+                if (files_exists(path)) {
+                    if (center) run_script_and_show_center(path, title);
+                    else run_script_and_show(path, title);
+                } else show_result("应用", "应用入口脚本不存在。", UI_LIST, APP_APPS);
                 break;
             }
+            free(apps);
         }
         break;
     case APP_FIRMWARE:
@@ -1116,6 +1141,7 @@ static void ui_open_app(int app)
 
 static void ui_return_from_text(void)
 {
+    ui.center_text = false;
     if (ui.return_mode == UI_DEEPSEEK) {
         ui.app = APP_DEEPSEEK;
         ui.mode = UI_DEEPSEEK;
@@ -1309,6 +1335,28 @@ static void draw_text_screen(Canvas *c)
 {
     fill_rect(c, 0, 0, AIOS_W, AIOS_H, C_BG);
     draw_status_bar(c);
+    if (ui.center_text) {
+        char tmp[512];
+        snprintf(tmp, sizeof(tmp), "%s", ui.text);
+        int lines = 1, maxw = 0, curw = 0;
+        for (const char *p = tmp; *p; p++) {
+            if (*p == '\n') { if (curw > maxw) maxw = curw; lines++; curw = 0; }
+            else curw += ((unsigned char)*p < 0x80) ? 8 : 16;
+        }
+        if (curw > maxw) maxw = curw;
+        int scale = (lines <= 3 && maxw * 2 <= AIOS_W - 20) ? 2 : 1;
+        int line_h = (scale == 2 ? 32 : 16) + 8;
+        int total_h = lines * line_h;
+        int y = 18 + (AIOS_H - 18 - total_h) / 2;
+        if (y < 24) y = 24;
+        char *save = NULL;
+        for (char *ln = strtok_r(tmp, "\n", &save); ln; ln = strtok_r(NULL, "\n", &save)) {
+            draw_text_center(c, AIOS_W / 2, y, ln, C_TEXT, scale);
+            y += line_h;
+        }
+        draw_text_center(c, AIOS_W / 2, 301, "OK 返回", C_DIM, 1);
+        return;
+    }
     draw_text(c, 10, 20, ui.title, C_TEXT, 1);
     fill_rect(c, 0, 42, AIOS_W, 1, RGB565(32,42,58));
     int width = AIOS_W - 12;
@@ -1624,6 +1672,10 @@ static bool ui_handle_event(input_event_t ev)
         if (ev == INPUT_OK_LONG) { mini_exit(ui.app); ui.mode = UI_HOME; ui.app = -1; return true; }
         return false;
     case UI_TEXT: {
+        if (ui.center_text) {
+            if (ev == INPUT_OK || ev == INPUT_OK_LONG) { ui_return_from_text(); return true; }
+            return true;
+        }
         int total = wrap_line_count(ui.text, AIOS_W - 12, 1);
         int visible = (298 - 46) / 16;
         int maxs = total > visible ? total - visible : 0;
@@ -1767,6 +1819,7 @@ void ui_start(void)
     ui.last_active_us = esp_timer_get_time();
     ui.lock_clock = false;
     ui.volume_edit = false;
+    ui.center_text = false;
     ui.bat_soc = -1;
     s_ui_ready = true;
     xTaskCreate(ui_task, "ui", 14336, NULL, 4, NULL);

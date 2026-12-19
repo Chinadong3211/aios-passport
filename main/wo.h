@@ -8,6 +8,7 @@ typedef struct {
     char version[24];
     char entry[64];
     char description[160];
+    bool center;
 } wo_app_t;
 
 bool wo_install(const char *logical_package, char *msg, size_t msgsz);

@@ -38,7 +38,7 @@
 - **DeepSeek 语音助手**：网页保存 API Key 到 NVS；设备连接可上网的 2.4 GHz Wi‑Fi 后，主屏长按 OK 唤醒录音，自动完成 ASR、对话和 TTS 播报。历史保存在 `/system/ds_history.jsonl`。助手能按指令设置壁纸、安装已有 `.wo`、运行已有 `.sh`。
 - **Wi‑Fi**：AP+STA 同时工作。网页设置可保存最多 8 个网络，设备设置可以切换已保存网络；只支持 2.4 GHz/WPA2 个人版网络的 STA 连接。
 - **壁纸**：5 张内置渐变壁纸；支持 `/wallpapers` 下 240×320 RGB565 大端 `.rgb` 文件。
-- **可安装应用**：`.wo` 是未压缩 ZIP（ZIP_STORED），必须带 `olp.sc` 且包含 `AIPASSPORT` 声明；安装到 `/apps/<id>/`。示例和打包脚本见 `samples/`、`tools/make_wo.py`。
+- **可安装应用**：`.wo` 是未压缩 ZIP（ZIP_STORED），必须带 `olp.sc` 且包含 `AIPASSPORT` 声明；安装到 `/apps/<id>/`。清单里可选写 `center=1`，应用输出会以大字居中显示；居中测试包见 `samples/hello-center.wo`（运行后中央显示 `hello world`，截图见 `docs/screenshots/hello_world.png`）。示例和打包脚本见 `samples/`、`tools/make_wo.py`。
 - **NVS / FATFS**：NVS 保存壁纸、亮度、Wi‑Fi 和自动锁屏设置；文件保存在 `storage` FATFS 分区。
 
 ## 硬件与分区

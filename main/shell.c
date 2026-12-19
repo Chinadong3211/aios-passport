@@ -131,9 +131,9 @@ static int tokenize(char *s, char *argv[], int max_args)
                 *w++ = c; p++; had = true;
             }
         }
+        if (*p) p++;
         *w = 0;
         if (had || w != start) argv[n++] = start;
-        if (*p) p++;
     }
     return n;
 }
@@ -556,10 +556,13 @@ bool shell_run(const char *script, char *out, size_t cap, bool *reboot_requested
 
 bool shell_run_file(const char *logical_path, char *out, size_t cap, bool *reboot_requested)
 {
-    char *buf = malloc(65536);
+    long sz = files_size(logical_path);
+    if (sz < 0) { if (out && cap) snprintf(out, cap, "cannot read script\n"); return false; }
+    if (sz > 65535) sz = 65535;
+    char *buf = malloc((size_t)sz + 1);
     if (!buf) { if (out && cap) snprintf(out, cap, "out of memory\n"); return false; }
     size_t len = 0;
-    bool read_ok = files_read_all(logical_path, buf, 65535, &len, 65535);
+    bool read_ok = files_read_all(logical_path, buf, (size_t)sz + 1, &len, (size_t)sz);
     if (!read_ok) {
         if (out && cap) snprintf(out, cap, "cannot read script\n");
         free(buf);
