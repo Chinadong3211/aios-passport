@@ -4,6 +4,19 @@
 
 > 非官方项目，与 FoloToy 无隶属关系。项目基于 FoloToy 公开的 AI Passport BSP（MIT）开发；没有浏览器内核，也没有蓝牙功能。
 
+
+## 界面截图
+
+实机运行公开版固件（Noto 开源字体）：
+
+| 主屏 | 自动锁屏 | 实用工具文件夹 |
+| --- | --- | --- |
+| ![主屏](docs/screenshots/home.png) | ![自动锁屏](docs/screenshots/lock.png) | ![实用工具文件夹](docs/screenshots/tools_folder.png) |
+
+| 分贝检测 | 游戏文件夹 | 2048 |
+| --- | --- | --- |
+| ![分贝检测](docs/screenshots/decibel.png) | ![游戏文件夹](docs/screenshots/game_folder.png) | ![2048](docs/screenshots/game_2048.png) |
+
 ## 功能
 
 - **桌面与文件夹**：两页、4×3 网格、共 61 个内置应用；“工具”“设备”“实用”“游戏”四个文件夹。文件夹内为可滚动列表，每屏 6 项，长按 UP/DOWN 跳 6 项。
@@ -130,7 +143,8 @@ main/               固件源码（ui.c、web.c、deepseek.c、ds_voice.c、mini
 main/bsp/           基于 FoloToy AI Passport 的显示/音频/I2C 适配（MIT）
 tools/              资源生成、.wo 打包、otadata 生成、截图转换、字体下载
 samples/            .wo 与脚本示例
-licenses/           FoloToy MIT、Noto OFL 等许可证
+licenses/           FoloToy MIT、Noto OFL、Apache-2.0 等许可证
+docs/screenshots/   公开版实机界面截图
 partitions.csv      GPT 分区表
 sdkconfig.defaults  关键构建配置（提交）
 dist/               预编译产物
@@ -140,5 +154,6 @@ dist/               预编译产物
 
 - 本项目代码采用 **MIT License**，见 `LICENSE`。
 - 显示、音频和 BSP 适配基于 [FoloToy AI Passport](https://github.com/FoloToy/ai-passport) 的 MIT 许可代码，原许可全文见 `licenses/FoloToy-LICENSE.txt`。
-- 字形与图标栅格化使用 **Noto Sans CJK SC**、**Noto Sans Mono**，均采用 SIL Open Font License 1.1，许可证见 `licenses/`。
+- 字形与图标栅格化使用 **Noto Sans CJK SC**、**Noto Sans Mono**，均采用 SIL Open Font License 1.1；`main/fonts.c` 的字形位图和 `main/icons.c` 中的字形部分按 OFL 1.1 分发，其余代码按 MIT 分发。许可证见 `licenses/`。
+- 构建依赖 ESP-IDF 5.5.3 和 Espressif `esp_codec_dev`（Apache-2.0）；相关许可说明见 `THIRD_PARTY_NOTICES.md`。
 - DeepSeek 与 FoloToy 的名称仅用于说明兼容性；本项目不是其官方产品。

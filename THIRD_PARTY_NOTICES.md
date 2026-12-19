@@ -16,7 +16,17 @@ The full license text is in `licenses/FoloToy-LICENSE.txt`.
 The font files themselves are not committed; `tools/fetch_fonts.sh` downloads them for regenerating the
 bitmap files.
 
+## Font bitmap data
+
+The bitmap font data in `main/fonts.c` and the font-derived glyph portions of `main/icons.c` are
+derived from Noto Sans CJK SC and Noto Sans Mono and are distributed under the SIL Open Font
+License 1.1. The remaining project code is distributed under the MIT License in `LICENSE`.
+The OFL license texts are in `licenses/OFL-NotoSansCJK.txt` and `licenses/OFL-NotoSansMono.txt`.
+
 ## ESP-IDF and managed components
 
-The firmware uses ESP-IDF 5.5.3 and the Espressif `esp_codec_dev` managed component. Their licenses are
-provided by their respective upstream distributions.
+The firmware uses ESP-IDF 5.5.3 and the Espressif `esp_codec_dev` managed component (version 1.6.2).
+Both are distributed under the Apache License 2.0; see `licenses/Apache-2.0.txt`. ESP-IDF bundles
+additional third-party components under their own licenses in the upstream ESP-IDF distribution.
+These dependencies are not vendored in this repository; they are resolved by the ESP-IDF component
+manager during a build.
