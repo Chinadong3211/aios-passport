@@ -1,6 +1,6 @@
 # AIOS Passport
 
-面向 **FoloToy AI Passport**（ESP32‑C3 / 8 MB Flash / 无 PSRAM / 240×320 ST7789P3）的独立自定义固件：仿 iOS 桌面、文件管理、脚本与 `.wo` 应用、网页管理、DeepSeek 语音助手，以及自动锁屏、20 个实用工具和 20 个小游戏。
+面向 **FoloToy AI Passport**（ESP32‑C3 / 8 MB Flash / 无 PSRAM / 240×320 ST7789P3）的独立自定义固件：类手机桌面、文件管理、脚本与 `.wo` 应用、网页管理、DeepSeek 语音助手，以及自动锁屏、20 个实用工具和 20 个小游戏。
 
 > 非官方项目，与 FoloToy 无隶属关系。项目基于 FoloToy 公开的 AI Passport BSP（MIT）开发；没有浏览器内核，也没有蓝牙功能。
 
@@ -34,9 +34,9 @@
 - **自动待机 / 锁屏**：设置 → 显示 → 自动待机锁屏（关闭、15 秒、30 秒、1 分钟、2 分钟、5 分钟，默认 1 分钟）和立即锁屏。空闲后熄屏锁定；按 OK 点亮并显示大字时间，再按 OK 回主屏。DeepSeek 语音任务进行时不会自动锁屏。
 - **软件电源键**：主屏长按 DOWN 立即熄屏锁定。物理电源键是独立硬件开关，直接控制供电，固件读不到它（约 0.5 秒开机、约 2 秒关机）。
 - **文件管理**：浏览、进入目录、查看文本、运行 `.sh`、安装 `.wo`、删除文件/文件夹。没有 root 权限检查，仅保护文件系统根目录。
-- **网页管理**（HTTP 80）：文件上传/下载/删除、脚本编辑与运行、`.wo` 上传安装、连接 Wi‑Fi、扫描网络、同步时间。
-- **迷你 Shell**：`echo ls cd pwd cat rm mkdir rmdir touch cp mv head tail wc df free uptime date uname whoami id sleep sh export install reboot clear help`；支持引号、分号、注释、`$变量`、重定向、`rm -rf`。
-- **DeepSeek 语音助手**：网页保存 API Key 到 NVS；设备连接可上网的 2.4 GHz Wi‑Fi 后，主屏长按 OK 唤醒录音，自动完成 ASR、对话和 TTS 播报。历史保存在 `/system/ds_history.jsonl`。助手能按指令设置壁纸、安装已有 `.wo`、运行已有 `.sh`。
+- **网页管理**（HTTP 80）：文件上传/下载/删除、脚本编辑、`.wo` 上传安装、连接 Wi‑Fi、扫描网络、同步时间。全部页面和 API 需要 HTTP Basic 登录：用户名 `admin`，密码为首次启动随机生成的 8 位 PIN，显示在设备“设置 → 网页管理”。
+- **迷你 Shell**：`echo ls cd pwd cat rm mkdir rmdir touch cp mv head tail wc df free uptime date uname whoami id sleep sh export install reboot clear help`；支持引号、分号、注释、`$变量`、重定向、`rm -rf`。Shell 仅在设备本机界面运行；网页执行接口默认禁用。
+- **DeepSeek 语音助手**：网页保存 API Key 到 NVS；设备连接可上网的 2.4 GHz Wi‑Fi 后，主屏长按 OK 唤醒录音，自动完成 ASR、对话和 TTS 播报。历史保存在 `/system/ds_history.jsonl`。助手能按指令设置壁纸、安装已有 `.wo`、运行已有 `.sh`。网页 DeepSeek 页提供“清除 Key”；Key 不会写入日志。
 - **Wi‑Fi**：AP+STA 同时工作。网页设置可保存最多 8 个网络，设备设置可以切换已保存网络；只支持 2.4 GHz/WPA2 个人版网络的 STA 连接。
 - **壁纸**：5 张内置渐变壁纸；支持 `/wallpapers` 下 240×320 RGB565 大端 `.rgb` 文件。
 - **可安装应用**：`.wo` 是未压缩 ZIP（ZIP_STORED），必须带 `olp.sc` 且包含 `AIPASSPORT` 声明；安装到 `/apps/<id>/`。清单里可选写 `center=1`，应用输出会以大字居中显示；居中测试包见 `samples/hello-center.wo`（运行后中央显示 `hello world`，截图见 `docs/screenshots/hello_world.png`）。示例和打包脚本见 `samples/`、`tools/make_wo.py`。
@@ -98,7 +98,7 @@ python3 tools/gen_assets.py
 
 1. 设备开机后连接热点 **AIOS-Passport**，密码 `aipassport`，浏览器打开 `http://192.168.4.1/`。
 2. 网页“设置”页连接一个能上网的 2.4 GHz/WPA2 路由器网络；设备需要自己有互联网，手机连设备热点只用于访问管理页。
-3. 网页“DeepSeek”页保存 API Key。语音 ASR、对话和 TTS 都使用这个 Key。
+3. 网页“DeepSeek”页保存 API Key（页面也有“清除 Key”按钮）。语音 ASR、对话和 TTS 都使用这个 Key。
 4. 网页“文件”“脚本”“安装”页可以管理设备；设备“设置”页可配置自动锁屏、壁纸、亮度和已保存 Wi‑Fi。
 
 ## 按键
@@ -131,8 +131,12 @@ python3 tools/gen_assets.py
 
 ## 安全与限制
 
-- 网页和 HTTP API **没有登录鉴权**，Shell 和文件管理没有权限隔离；默认热点密码为公开值。仅在可信的个人设备/局域网使用；不要暴露到公网。对外分享固件前请按需修改 AP 密码或增加认证。
-- NVS 中的 Wi‑Fi 密码和 DeepSeek API Key 以普通 NVS 条目保存；设备没有安全启动、Flash 加密和凭据保护机制。
+- 网页和 HTTP API 使用 HTTP Basic 登录：用户名 `admin`，密码为首次启动随机生成的 8 位 PIN，显示在设备“设置 → 网页管理”；PIN 不会写入日志。HTTP 本身不加密，应只在可信局域网使用，不要映射到公网。
+- 所有 POST API 还需要请求头 `X-AIOS-CSRF: 1`（网页界面自动携带；curl 等客户端需手动添加）。
+- 网页 Shell 执行接口（`/api/run`、`/api/run_file`、`/api/run_app`）默认禁用；设备的“终端”、脚本、.wo 应用仍可在本机界面运行。Shell 不是权限沙箱。
+- 网页文件接口限制单文件上传 1 MB；`.wo` 只接受 ZIP_STORED、不接受压缩条目、拒绝 `..`/绝对路径/反斜杠，包和单个条目都有大小上限。尚未提供清单签名或强制哈希校验，只安装可信来源的包。
+- 默认热点密码仍是公开值（见设备屏幕）；网页登录 PIN 是随机的。设备没有安全启动、Flash 加密或 NVS 凭据保护。
+- NVS 中的 Wi‑Fi 密码和 DeepSeek API Key 以明文条目保存；整片备份包含这些凭据。DeepSeek Key 不写日志，完整 Key 不回显，网页 DeepSeek 页提供“清除 Key”。不使用时建议清除。
 - 设备无 PSRAM，内存紧张；语音和 TLS 需要较大连续堆，避免在界面绘制里反复 `malloc/free`。
 - 没有浏览器内核；没有蓝牙功能；体感传感器未使用。
 - 扫描/连接 Wi‑Fi 时界面可能阻塞 1–2 秒；`sleep` 最长 60 秒。

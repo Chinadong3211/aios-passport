@@ -25,6 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "esp_netif_ip_addr.h"
+#include "esp_random.h"
 
 static const char *TAG = "net";
 static httpd_handle_t s_httpd;
@@ -87,6 +88,93 @@ static esp_err_t send_json(httpd_req_t *req, const char *json)
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, json ? json : "{}");
+}
+
+static char s_web_pin[16];
+
+/* Random per-device admin PIN, generated on first use and stored in NVS.
+ * It is intentionally never logged; the device UI shows it to the owner. */
+const char *web_admin_pin(void)
+{
+    if (s_web_pin[0]) return s_web_pin;
+    char pin[16] = "";
+    bool has = cfg_get_str("web_pin", "", pin, sizeof(pin));
+    if (!has || strlen(pin) < 6) {
+        uint32_t r = esp_random();
+        snprintf(pin, sizeof(pin), "%08x", (unsigned)r);
+        cfg_set_str("web_pin", pin);
+    }
+    snprintf(s_web_pin, sizeof(s_web_pin), "%s", pin);
+    return s_web_pin;
+}
+
+static int b64_value(char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static bool basic_auth_ok(httpd_req_t *req)
+{
+    char hdr[160];
+    size_t hl = sizeof(hdr);
+    if (httpd_req_get_hdr_value_str(req, "Authorization", hdr, hl) != ESP_OK) return false;
+    if (strncasecmp(hdr, "Basic ", 6)) return false;
+    unsigned char dec[96];
+    int out = 0, val = 0, valb = -8;
+    for (const unsigned char *p = (const unsigned char *)hdr + 6; *p; p++) {
+        if (*p == '=') break;
+        int v = b64_value((char)*p);
+        if (v < 0) continue;
+        val = (val << 6) + v;
+        valb += 6;
+        if (valb >= 0) {
+            if (out < (int)sizeof(dec) - 1) dec[out++] = (unsigned char)((val >> valb) & 0xFF);
+            valb -= 8;
+        }
+    }
+    dec[out] = 0;
+    char expected[64];
+    snprintf(expected, sizeof(expected), "admin:%s", web_admin_pin());
+    size_t n = strlen(expected);
+    if ((size_t)out != n) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < n; i++) diff |= (unsigned char)dec[i] ^ (unsigned char)expected[i];
+    return diff == 0;
+}
+
+static bool require_auth(httpd_req_t *req)
+{
+    if (!basic_auth_ok(req)) {
+        vTaskDelay(pdMS_TO_TICKS(150));
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"AIOS Passport\"");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_sendstr(req, "Authentication required");
+        return false;
+    }
+    if (req->method != HTTP_GET && req->method != HTTP_HEAD) {
+        char csrf[8];
+        size_t cl = sizeof(csrf);
+        if (httpd_req_get_hdr_value_str(req, "X-AIOS-CSRF", csrf, cl) != ESP_OK || strcmp(csrf, "1")) {
+            httpd_resp_set_status(req, "403 Forbidden");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            httpd_resp_set_type(req, "text/plain; charset=utf-8");
+            httpd_resp_sendstr(req, "ERR: 缺少 X-AIOS-CSRF 请求头");
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t shell_disabled(httpd_req_t *req)
+{
+    return send_text(req, "ERR: 网页 Shell 默认已禁用；请在设备本机运行脚本或应用");
 }
 
 static bool ensure_parent_dir(const char *logical)
@@ -379,13 +467,14 @@ esp_err_t net_start(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_ps(WIFI_PS_NONE);
     s_net_ready = true;
-    ESP_LOGI(TAG, "WiFi AP %s password %s", s_ap_ssid, s_ap_pass);
+    ESP_LOGI(TAG, "WiFi AP %s ready", s_ap_ssid);
     return ESP_OK;
 }
 
 /* ------------------------------ HTTP handlers -------------------------- */
 static esp_err_t h_index(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, web_index_html, web_index_html_len);
@@ -393,6 +482,7 @@ static esp_err_t h_index(httpd_req_t *req)
 
 static esp_err_t h_list(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char path[512];
     if (!get_param(req, "path", path, sizeof(path))) snprintf(path, sizeof(path), "/");
     char norm[512];
@@ -417,6 +507,7 @@ static esp_err_t h_list(httpd_req_t *req)
 
 static esp_err_t h_download(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char path[512], norm[512], vp[600];
     if (!get_param(req, "path", path, sizeof(path)) || !files_resolve("/", path, norm, sizeof(norm)) || !files_path(norm, vp, sizeof(vp))) return send_text(req, "ERR: bad path");
     if (files_is_dir(norm)) return send_text(req, "ERR: is a directory");
@@ -437,6 +528,7 @@ static esp_err_t h_download(httpd_req_t *req)
 
 static esp_err_t h_write(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char path[512], norm[512], err[128] = "";
     if (!get_param(req, "path", path, sizeof(path)) || !files_resolve("/", path, norm, sizeof(norm)) || !strcmp(norm, "/")) return send_text(req, "ERR: bad path");
     if (recv_body_to_file(req, norm, 1024 * 1024, err, sizeof(err)) != ESP_OK) return send_text(req, err);
@@ -445,6 +537,7 @@ static esp_err_t h_write(httpd_req_t *req)
 
 static esp_err_t h_mkdir(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char path[512], norm[512];
     if (!get_param(req, "path", path, sizeof(path)) || !files_resolve("/", path, norm, sizeof(norm))) return send_text(req, "ERR: bad path");
     return send_text(req, files_mkdir_p(norm) ? "OK" : "ERR: mkdir failed");
@@ -452,6 +545,7 @@ static esp_err_t h_mkdir(httpd_req_t *req)
 
 static esp_err_t h_delete(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char path[512], norm[512];
     if (!get_param(req, "path", path, sizeof(path)) || !files_resolve("/", path, norm, sizeof(norm)) || !strcmp(norm, "/")) return send_text(req, "ERR: bad path");
     return send_text(req, files_delete(norm) ? "OK" : "ERR: delete failed");
@@ -459,6 +553,7 @@ static esp_err_t h_delete(httpd_req_t *req)
 
 static esp_err_t h_rename(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char path[512], to[512], fromn[512], ton[512];
     if (!get_param(req, "path", path, sizeof(path)) || !get_param(req, "to", to, sizeof(to)) ||
         !files_resolve("/", path, fromn, sizeof(fromn)) || !files_resolve("/", to, ton, sizeof(ton))) return send_text(req, "ERR: bad path");
@@ -467,6 +562,7 @@ static esp_err_t h_rename(httpd_req_t *req)
 
 static esp_err_t h_status(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     bool connected = s_sta_connected; int rssi = s_sta_connected ? s_sta_rssi : 0;
     uint64_t total = 0, freeb = 0; files_usage(&total, &freeb);
     char ap_ssid[100], ap_pass[100], sta_ip[64], sta_ssid[100], buf[1400];
@@ -483,6 +579,7 @@ static esp_err_t h_status(httpd_req_t *req)
 
 static esp_err_t h_scan(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char *buf = malloc(4096);
     if (!buf) return send_json(req, "{\"aps\":[],\"error\":\"oom\"}");
     net_scan_json(buf, 4096);
@@ -493,6 +590,7 @@ static esp_err_t h_scan(httpd_req_t *req)
 
 static esp_err_t h_time(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char v[32];
     if (!get_param(req, "epoch", v, sizeof(v))) return send_text(req, "ERR: missing epoch");
     time_set_epoch((time_t)strtoll(v, NULL, 10));
@@ -501,6 +599,7 @@ static esp_err_t h_time(httpd_req_t *req)
 
 static esp_err_t h_wifi(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char ssid[65], pass[65];
     if (!get_param(req, "ssid", ssid, sizeof(ssid))) ssid[0] = 0;
     if (!get_param(req, "pass", pass, sizeof(pass))) pass[0] = 0;
@@ -514,6 +613,7 @@ static esp_err_t h_wifi(httpd_req_t *req)
 
 static esp_err_t h_key(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char k[24];
     if (!get_param(req, "k", k, sizeof(k))) return send_text(req, "ERR: missing k");
     input_event_t ev;
@@ -543,6 +643,8 @@ static esp_err_t h_run_common(httpd_req_t *req, const char *script)
 
 static esp_err_t h_run(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
+    return shell_disabled(req);
     size_t len = req->content_len;
     if (len > 16384) return send_text(req, "ERR: script too large");
     char *script = malloc(len + 1);
@@ -562,6 +664,8 @@ static esp_err_t h_run(httpd_req_t *req)
 
 static esp_err_t h_run_file(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
+    return shell_disabled(req);
     char path[512], norm[512];
     if (!get_param(req, "path", path, sizeof(path)) || !files_resolve("/", path, norm, sizeof(norm))) return send_text(req, "ERR: bad path");
     char *out = malloc(12288);
@@ -577,6 +681,7 @@ static esp_err_t h_run_file(httpd_req_t *req)
 
 static esp_err_t h_apps(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     wo_app_t *apps = malloc(sizeof(wo_app_t) * 32);
     char *buf = malloc(8192);
     if (!apps || !buf) { free(apps); free(buf); return send_json(req, "{\"apps\":[],\"error\":\"oom\"}"); }
@@ -596,6 +701,7 @@ static esp_err_t h_apps(httpd_req_t *req)
 
 static esp_err_t h_install(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char name[128], err[128] = "";
     if (!get_param(req, "name", name, sizeof(name)) || !wo_is_wo(name) || strchr(name, '/') || strchr(name, '\\')) return send_text(req, "ERR: package name must be *.wo");
     files_mkdir_p("/packages");
@@ -610,6 +716,7 @@ static esp_err_t h_install(httpd_req_t *req)
 
 static esp_err_t h_install_local(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char path[512], norm[512];
     if (!get_param(req, "path", path, sizeof(path)) || !files_resolve("/", path, norm, sizeof(norm))) return send_text(req, "ERR: bad path");
     char msg[300] = "";
@@ -620,6 +727,8 @@ static esp_err_t h_install_local(httpd_req_t *req)
 
 static esp_err_t h_run_app(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
+    return shell_disabled(req);
     char id[64];
     if (!get_param(req, "id", id, sizeof(id))) return send_text(req, "ERR: missing id");
     wo_app_t *apps = malloc(sizeof(wo_app_t) * 32);
@@ -648,6 +757,7 @@ static esp_err_t h_run_app(httpd_req_t *req)
 
 static esp_err_t h_screenshot(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     const char *path = "/.screenshot.rgb";
     if (!ui_capture_screen_to_file(path)) return send_text(req, "ERR: screenshot failed");
     char vp[600];
@@ -685,6 +795,7 @@ static char *read_text_body(httpd_req_t *req, size_t maxlen, size_t *out_len)
 
 static esp_err_t h_ds_key(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     size_t len = 0;
     char *body = read_text_body(req, 512, &len);
     if (!body) return send_text(req, "ERR: body too large");
@@ -695,6 +806,7 @@ static esp_err_t h_ds_key(httpd_req_t *req)
 
 static esp_err_t h_ds_chat(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     size_t len = 0;
     char *body = read_text_body(req, 1024, &len);
     if (!body) return send_text(req, "ERR: 内容过长");
@@ -712,6 +824,7 @@ static esp_err_t h_ds_chat(httpd_req_t *req)
 
 static esp_err_t h_ds_history(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char *buf = malloc(9000);
     if (!buf) return send_text(req, "ERR: oom");
     size_t len = 0;
@@ -723,11 +836,20 @@ static esp_err_t h_ds_history(httpd_req_t *req)
 
 static esp_err_t h_ds_clear(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     ds_history_clear();
     return send_text(req, "OK");
 }
+static esp_err_t h_ds_clear_key(httpd_req_t *req)
+{
+    if (!require_auth(req)) return ESP_FAIL;
+    bool ok = ds_set_key("");
+    return send_text(req, ok ? "OK" : "ERR");
+}
+
 static esp_err_t h_ds_selftest(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     char mode[16] = "tts", err[200] = "";
     get_param(req, "mode", mode, sizeof(mode));
     if (!strcmp(mode, "tts")) {
@@ -750,6 +872,7 @@ static esp_err_t h_ds_selftest(httpd_req_t *req)
 
 static esp_err_t h_ds_voicetest(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_FAIL;
     ui_open_deepseek_external();
     bool ok = ds_voice_test_start("/system/tts_test.wav");
     return send_text(req, ok ? "VOICE TEST STARTED" : "ERR: voice test not started (busy, missing key or missing /system/tts_test.wav)");
@@ -779,6 +902,7 @@ static const httpd_uri_t s_uris[] = {
     { .uri = "/api/deepseek/chat", .method = HTTP_POST, .handler = h_ds_chat },
     { .uri = "/api/deepseek/history", .method = HTTP_GET, .handler = h_ds_history },
     { .uri = "/api/deepseek/clear", .method = HTTP_POST, .handler = h_ds_clear },
+    { .uri = "/api/deepseek/clear_key", .method = HTTP_POST, .handler = h_ds_clear_key },
     { .uri = "/api/deepseek/selftest", .method = HTTP_GET, .handler = h_ds_selftest },
     { .uri = "/api/deepseek/voicetest", .method = HTTP_POST, .handler = h_ds_voicetest },
 };
@@ -786,9 +910,10 @@ static const httpd_uri_t s_uris[] = {
 esp_err_t web_start(void)
 {
     if (s_httpd) return ESP_OK;
+    (void)web_admin_pin();
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 16384;
-    cfg.max_uri_handlers = 26;
+    cfg.max_uri_handlers = 32;
     cfg.max_open_sockets = 3;
     cfg.lru_purge_enable = true;
     cfg.server_port = 80;

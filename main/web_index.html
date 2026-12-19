@@ -32,7 +32,7 @@ pre{background:#0f1420;border:1px solid var(--line);border-radius:9px;padding:10
 <div class="row" style="margin-top:8px"><input id="upload" type="file" multiple><button id="uploadbtn" class="primary">上传到当前目录</button><span class="muted" id="fmsg"></span></div></div>
 <div class="card"><table><thead><tr><th>名称</th><th>大小</th><th></th></tr></thead><tbody id="filelist"></tbody></table></div>
 </section>
-<section id="scripts">
+<section id="scripts"><div class="muted">网页 Shell 默认禁用；脚本可在设备本机通过“脚本/应用”运行。</div>
 <div class="card"><div class="row"><span class="muted">脚本文件</span><select id="scriptlist"></select><button id="loadscript">读取</button><button id="runscript">运行</button><button id="deletescript" class="danger">删除</button></div></div>
 <div class="card"><div class="row"><span class="muted">/scripts/</span><input id="scriptname" class="grow" value="demo.sh"><button id="savescript">保存</button><button id="runsource" class="primary">直接运行下方脚本</button></div>
 <textarea id="editor" spellcheck="false"># AIOS mini shell example
@@ -53,7 +53,7 @@ cat /notes/list.txt
 </section>
 <section id="deepseek">
 <div class="card"><h3 style="margin:0 0 8px;font-size:15px">DeepSeek API Key</h3>
-<div class="row"><input id="ds_key" class="grow" type="password" placeholder="sk-..."><button id="ds_savekey" class="primary">保存到设备</button><span class="muted" id="ds_keystatus">…</span></div>
+<div class="row"><input id="ds_key" class="grow" type="password" placeholder="sk-..."><button id="ds_savekey" class="primary">保存到设备</button><button id="ds_clearkey" class="danger">清除 Key</button><span class="muted" id="ds_keystatus">…</span></div>
 <div class="muted" style="margin-top:8px">在 platform.deepseek.com 获取。Key 只保存在设备 NVS；先在“设置”页让设备连接可上网的 Wi‑Fi。</div></div>
 <div class="card"><h3 style="margin:0 0 8px;font-size:15px">DeepSeek 对话</h3>
 <div class="row"><input id="ds_input" class="grow" placeholder="输入文字（设备桌面 DeepSeek 应用支持语音）"><button id="ds_send" class="primary">发送</button></div>
@@ -74,7 +74,7 @@ const $=id=>document.getElementById(id);let cur='/';
 function toast(t,err){const e=$('toast');e.textContent=t;e.style.display='block';e.style.color=err?'var(--red)':'var(--green)';clearTimeout(window._tt);window._tt=setTimeout(()=>e.style.display='none',3500)}
 function enc(s){return encodeURIComponent(s)}
 async function get(t){const r=await fetch(t,{cache:'no-store'});return await r.text()}
-async function post(t,b){const r=await fetch(t,{method:'POST',body:b});return await r.text()}
+async function post(t,b){const r=await fetch(t,{method:'POST',headers:{'X-AIOS-CSRF':'1'},body:b});return await r.text()}
 function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB'}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));document.querySelectorAll('section').forEach(x=>x.classList.remove('on'));b.classList.add('on');$(b.dataset.tab).classList.add('on');if(b.dataset.tab==='settings')loadStatus();if(b.dataset.tab==='packages')loadApps();if(b.dataset.tab==='scripts')loadScripts();if(b.dataset.tab==='deepseek'){loadStatus();loadDSHistory();}});
@@ -118,7 +118,7 @@ async function loadDSHistory(){let t=await get('/api/deepseek/history');let line
 $('ds_savekey').onclick=async()=>{let k=$('ds_key').value.trim();if(!k){toast('先输入 API Key',1);return}let r=await post('/api/deepseek/key',k);$('ds_key').value='';toast(r,r!=='OK');loadStatus()};
 $('ds_send').onclick=async()=>{let t=$('ds_input').value.trim();if(!t)return;$('ds_out').textContent='DeepSeek 思考中…';let r=await post('/api/deepseek/chat',t);$('ds_out').textContent=r;$('ds_input').value='';loadDSHistory()};
 $('ds_input').onkeydown=e=>{if(e.key==='Enter')$('ds_send').click()};
-$('ds_history_load').onclick=loadDSHistory;
+$('ds_clearkey').onclick=async()=>{if(!confirm('清除保存在设备上的 DeepSeek API Key？'))return;let r=await post('/api/deepseek/clear_key');toast(r,r!=='OK');loadStatus()};$('ds_history_load').onclick=loadDSHistory;
 $('ds_history_clear').onclick=async()=>{if(!confirm('清空全部 DeepSeek 历史？'))return;let r=await post('/api/deepseek/clear');toast(r,r!=='OK');loadDSHistory()};
 loadDSHistory();
 

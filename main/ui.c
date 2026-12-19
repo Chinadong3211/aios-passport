@@ -762,14 +762,16 @@ static void open_text_app(int app)
         char ssid[40], pass[80], apip[24], sip[24]; bool conn; int rssi;
         net_get_ap(ssid, sizeof(ssid), pass, sizeof(pass), apip, sizeof(apip));
         net_get_sta(sip, sizeof(sip), &conn, &rssi);
+        const char *webpin = web_admin_pin();
         append_text(ui.text, UI_TEXT_CAP, &l,
-            "设备热点：%s\n热点密码：%s\n设备地址：http://%s/\n\n"
+            "设备热点：%s\n热点密码：%s\n设备地址：http://%s/\n"
+            "网页后台：用户名 admin，密码 %s\n（首次启动随机生成，只在设备上显示）\n\n"
             "电脑连接该热点后，用浏览器打开上面的地址：\n"
             "· 文件页：上传、下载、删除文件，新建文件夹\n"
-            "· 脚本页：粘贴 sh 脚本，保存到 /scripts 并运行\n"
+            "· 脚本页：编辑脚本；网页 Shell 默认禁用，请在设备本机运行\n"
             "· 安装页：上传 .wo 并安装\n\n"
             "局域网：%s\n",
-            ssid, pass, apip, conn ? sip : "未连接（可在网页设置里连路由器 Wi-Fi）");
+            ssid, pass, apip, webpin, conn ? sip : "未连接（可在网页设置里连路由器 Wi-Fi）");
         ui.mode = UI_TEXT;
         return;
     }

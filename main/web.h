@@ -10,6 +10,7 @@ void net_get_sta(char *ip, size_t ipsz, bool *connected, int *rssi);
 bool net_scan_json(char *buf, size_t cap);
 const char *net_ap_ssid(void);
 const char *net_ap_pass(void);
+const char *web_admin_pin(void);
 typedef struct { char ssid[33]; int rssi; int auth; } net_ap_t;
 int net_scan_list(net_ap_t *out, int max);
 #define NET_SAVED_MAX 8
