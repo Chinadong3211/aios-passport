@@ -93,6 +93,7 @@ typedef struct {
     bool volume_edit;
     bool center_text;
     int bat_soc;
+    uint32_t min_heap;
     int64_t last_active_us;
     char cwd[256];
     char title[64];
@@ -730,6 +731,22 @@ static void append_text(char *buf, size_t cap, size_t *len, const char *fmt, ...
 }
 
 /* ------------------------------ text apps ------------------------------ */
+static const char *reset_reason_label(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON: return "上电/复位";
+    case ESP_RST_SW: return "软件重启";
+    case ESP_RST_PANIC: return "崩溃";
+    case ESP_RST_INT_WDT: return "中断看门狗";
+    case ESP_RST_TASK_WDT: return "任务看门狗";
+    case ESP_RST_WDT: return "看门狗";
+    case ESP_RST_DEEPSLEEP: return "深睡唤醒";
+    case ESP_RST_BROWNOUT: return "欠压";
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "其他";
+    }
+}
+
 static void open_text_app(int app)
 {
     ui.center_text = false;
@@ -785,7 +802,8 @@ static void open_text_app(int app)
         append_text(ui.text, UI_TEXT_CAP, &l,
             "AIOS Passport 1.0\n"
             "芯片：ESP32-C3（RISC-V，%d 核，160MHz）\n"
-            "内存：可用 %u KB，最大连续块 %u KB\n"
+            "内存：可用 %u KB，最大连续块 %u KB，本次最低 %u KB\n"
+            "上次重启：%s；累计启动 %u 次\n"
             "存储：已用 %.2f MB / 共 %.2f MB，可用 %.2f MB\n"
             "运行时间：%lld 天 %02lld:%02lld:%02lld\n"
             "热点：%s / %s / %s\n"
@@ -794,6 +812,9 @@ static void open_text_app(int app)
             chip.cores,
             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024),
             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024),
+            (unsigned)(ui.min_heap == 0xFFFFFFFFu ? 0 : ui.min_heap / 1024),
+            reset_reason_label(esp_reset_reason()),
+            (unsigned)cfg_get_u8("boot_count", 0),
             (double)(total - freeb) / 1048576.0, (double)total / 1048576.0, (double)freeb / 1048576.0,
             (long long)(sec / 86400), (long long)((sec / 3600) % 24), (long long)((sec / 60) % 60), (long long)(sec % 60),
             ssid, pass, apip, conn ? sip : "未连接");
@@ -1738,10 +1759,16 @@ static bool ui_handle_event(input_event_t ev)
     }
 }
 
+static volatile uint32_t s_ui_heartbeat;
+uint32_t ui_heartbeat_count(void) { return s_ui_heartbeat; }
+
 static void ui_task(void *arg)
 {
     (void)arg;
     for (;;) {
+        s_ui_heartbeat++;
+        uint32_t hf = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+        if (hf < ui.min_heap) ui.min_heap = hf;
         input_event_t ev;
         QueueHandle_t q = input_queue();
         int wait_ms = (ui.mode == UI_MINIAPP) ? 80 : 150;
@@ -1843,6 +1870,7 @@ void ui_start(void)
     ui.volume_edit = false;
     ui.center_text = false;
     ui.bat_soc = -1;
+    ui.min_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     s_ui_ready = true;
     xTaskCreate(ui_task, "ui", 14336, NULL, 4, NULL);
     ESP_LOGI(TAG, "UI ready");
