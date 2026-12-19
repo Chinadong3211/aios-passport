@@ -7,6 +7,7 @@
 #include "wo.h"
 #include "shell.h"
 #include "config.h"
+#include "battery.h"
 #include "web.h"
 #include "deepseek.h"
 #include "freertos/FreeRTOS.h"
@@ -89,6 +90,8 @@ typedef struct {
     int folder_scroll;
     int ds_scroll;
     bool lock_clock;
+    bool volume_edit;
+    int bat_soc;
     int64_t last_active_us;
     char cwd[256];
     char title[64];
@@ -338,6 +341,28 @@ static void draw_status_bar(Canvas *c)
     net_get_sta(sip, sizeof(sip), &conn, &rssi);
     const char *ind = conn ? "LAN" : "AP";
     draw_text(c, AIOS_W - 4 - text_width(ind, 1), 0, ind, conn ? RGB565(90,220,130) : C_DIM, 1);
+
+    /* Battery icon + percentage, left of the network indicator. */
+    int soc = ui.bat_soc;
+    if (soc > 100) soc = 100;
+    uint16_t bcol = soc < 0 ? C_DIM :
+                    (soc <= 10 ? RGB565(255,80,90) :
+                     (soc <= 20 ? RGB565(250,200,70) : RGB565(90,220,130)));
+    char pct[8];
+    if (soc >= 0) snprintf(pct, sizeof(pct), "%d%%", soc);
+    else snprintf(pct, sizeof(pct), "--%%");
+    const int icon_x = 184, icon_y = 4, icon_w = 18, icon_h = 10;
+    draw_text(c, icon_x - 4 - text_width(pct, 1), 0, pct,
+              soc >= 0 ? C_TEXT : C_DIM, 1);
+    fill_rect(c, icon_x, icon_y, icon_w, 1, bcol);
+    fill_rect(c, icon_x, icon_y + icon_h - 1, icon_w, 1, bcol);
+    fill_rect(c, icon_x, icon_y + 1, 1, icon_h - 2, bcol);
+    fill_rect(c, icon_x + icon_w - 1, icon_y + 1, 1, icon_h - 2, bcol);
+    fill_rect(c, icon_x + icon_w, icon_y + 3, 2, 4, bcol);
+    if (soc > 0) {
+        int fw = (icon_w - 4) * soc / 100;
+        if (fw > 0) fill_rect(c, icon_x + 2, icon_y + 2, fw, icon_h - 4, bcol);
+    }
 }
 
 static uint16_t builtin_wallpaper(int id, int x, int y)
@@ -591,6 +616,8 @@ static void load_settings(void)
     set_item(ui.nitems++, "壁纸设置", "wallpaper", IK_SETTING, false, 0);
     char bl[64]; snprintf(bl, sizeof(bl), "屏幕亮度：%u%%", cfg_get_u8("brightness", 100));
     set_item(ui.nitems++, bl, "bright", IK_SETTING, false, 0);
+    char vl[64]; snprintf(vl, sizeof(vl), "音量调节：%u%%", cfg_get_u8("volume", 70));
+    set_item(ui.nitems++, vl, "volume", IK_SETTING, false, 0);
     char al[80]; snprintf(al, sizeof(al), "自动待机锁屏：%s", s_autolock_names[autolock_index()]);
     set_item(ui.nitems++, al, "autolock", IK_SETTING, false, 0);
     set_item(ui.nitems++, "立即锁屏", "locknow", IK_SETTING, false, 0);
@@ -765,7 +792,7 @@ static void open_text_app(int app)
         return;
     case APP_HELP:
         append_text(ui.text, UI_TEXT_CAP, &l,
-            "【按键】\nUP / DOWN：选择或滚动；OK：打开/确认；长按 OK：返回/回到主屏。主屏长按 UP 切换页面（两页循环）；主屏长按 DOWN 充当软件电源键，直接熄屏锁定；列表长按 UP 删除当前项；文件夹内 OK 打开应用，长按 OK 返回主屏。\n\n"
+            "【按键】\n顶栏会显示时间、电池电量和网络状态。UP / DOWN：选择或滚动；OK：打开/确认；长按 OK：返回/回到主屏。主屏长按 UP 切换页面（两页循环）；主屏长按 DOWN 充当软件电源键，直接熄屏锁定；列表长按 UP 删除当前项；文件夹内 OK 打开应用，长按 OK 返回主屏。\n\n"
             "【自动待机锁屏】\n设置 - 显示 - 自动待机锁屏可选关闭/15秒/30秒/1分钟/2分钟/5分钟，默认1分钟；还有“立即锁屏”。在主屏长按 DOWN 可直接熄屏锁定（软件电源键）。空闲到时自动熄屏锁定；按 OK 点亮屏幕并显示大字时间，再按 OK 进入系统回主屏。语音任务进行时不会自动锁屏。\n\n"
             "【桌面】\n第一页 4x3：文件、设置、终端、脚本、安装、壁纸、网页、笔记、工具、设备、实用、游戏；第二页：重启、应用、无线、日志、DeepSeek。工具/设备/实用/游戏是文件夹：实用含20个工具，游戏含20个小游戏；文件夹内上下选择，长按上下跳6项，OK打开，长按OK返回。\n\n"
             "【网络】\n电脑网页的“设置”页可以连接新的 Wi-Fi，连接后会自动保存（最多 8 个）；设备“设置” - “无线网络（切换已保存）”里可以切换已保存网络，切换后设备热点仍保持可用。\n\n"
@@ -889,6 +916,7 @@ static void ui_activate_item(void)
             ui.last_active_us = esp_timer_get_time();
             int keep = ui.sel; load_settings(); ui.sel = item_selectable(keep) ? keep : first_selectable();
         }
+        else if (!strcmp(it->value, "volume")) { ui.volume_edit = true; return; }
         else if (!strcmp(it->value, "locknow")) ui_lock_now();
         else if (!strcmp(it->value, "deepseek")) ui_open_app(APP_DEEPSEEK);
         else if (!strcmp(it->value, "web")) ui_open_app(APP_WEB);
@@ -1037,6 +1065,7 @@ static void ui_open_app(int app)
         snprintf(ui.cwd, sizeof(ui.cwd), "/");
         load_files(); ui.mode = UI_LIST; break;
     case APP_SETTINGS:
+        ui.volume_edit = false;
         load_settings(); ui.mode = UI_LIST; break;
     case APP_TERM:
         open_text_app(APP_TERM); break;
@@ -1208,6 +1237,7 @@ static void draw_list(Canvas *c)
     }
     fill_rect(c, 0, 42, AIOS_W, 1, RGB565(32,42,58));
     int top = 46, line_h = 19, visible = (300 - top) / line_h;
+    if (ui.volume_edit) visible = 11;
     if (visible < 1) visible = 1;
     if (ui.sel < ui.scroll) ui.scroll = ui.sel;
     if (ui.sel >= ui.scroll + visible) ui.scroll = ui.sel - visible + 1;
@@ -1226,7 +1256,15 @@ static void draw_list(Canvas *c)
         if (ui.items[idx].value[0] == 0) col = C_DIM;
         draw_text(c, 10, y, ui.items[idx].label, col, 1);
     }
-    draw_text(c, 6, 301, "上下选择  OK进入  长OK返回", C_DIM, 1);
+    if (ui.volume_edit) {
+        int v = cfg_get_u8("volume", 70);
+        if (v > 100) v = 100;
+        fill_rect(c, 10, 270, 220, 12, C_BAR);
+        fill_rect(c, 10, 270, (220 * v) / 100, 12, C_ACCENT);
+        draw_text(c, 6, 301, "上下调节音量  OK完成", C_DIM, 1);
+    } else {
+        draw_text(c, 6, 301, "上下选择  OK进入  长OK返回", C_DIM, 1);
+    }
 }
 
 static void ui_ds_build_text(char *buf, size_t cap)
@@ -1438,6 +1476,31 @@ static void ui_render_display(void)
 /* ------------------------------ input ---------------------------------- */
 static bool handle_event_list(input_event_t ev)
 {
+    if (ui.app == APP_SETTINGS && ui.volume_edit) {
+        bool up = ev == INPUT_UP || ev == INPUT_UP_LONG;
+        bool down = ev == INPUT_DOWN || ev == INPUT_DOWN_LONG;
+        if (up || down) {
+            int v = cfg_get_u8("volume", 70);
+            int step = (ev == INPUT_UP_LONG || ev == INPUT_DOWN_LONG) ? 20 : 5;
+            v += up ? step : -step;
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            cfg_set_u8("volume", (uint8_t)v);
+            bsp_audio_set_volume((uint8_t)v);
+            int keep = ui.sel;
+            load_settings();
+            ui.sel = item_selectable(keep) ? keep : first_selectable();
+            return true;
+        }
+        if (ev == INPUT_OK || ev == INPUT_OK_LONG) {
+            ui.volume_edit = false;
+            int keep = ui.sel;
+            load_settings();
+            ui.sel = item_selectable(keep) ? keep : first_selectable();
+            return true;
+        }
+        return true;
+    }
     if (ev == INPUT_UP) { int n = move_selectable(ui.sel, -1); if (n != ui.sel) { ui.sel = n; return true; } return false; }
     if (ev == INPUT_DOWN) { int n = move_selectable(ui.sel, 1); if (n != ui.sel) { ui.sel = n; return true; } return false; }
     if (ev == INPUT_OK) { ui_activate_item(); return true; }
@@ -1468,6 +1531,7 @@ static bool ui_handle_event(input_event_t ev)
     if (ev == INPUT_HOME) {
         if (ui.mode == UI_DEEPSEEK) ds_voice_abort();
         if (ui.mode == UI_MINIAPP) mini_exit(ui.app);
+        ui.volume_edit = false;
         ui.mode = UI_HOME; ui.app = -1; return true;
     }
     switch (ui.mode) {
@@ -1613,6 +1677,12 @@ static void ui_task(void *arg)
         bool changed = false;
         if (got == pdTRUE) changed = ui_handle_event(ev);
         int64_t now = esp_timer_get_time();
+        static int64_t s_last_batt_us = 0;
+        if (now - s_last_batt_us >= 5000000) {
+            s_last_batt_us = now;
+            int bs = battery_soc();
+            if (bs != ui.bat_soc) { ui.bat_soc = bs; changed = true; }
+        }
         if (ui.mode == UI_MINIAPP) {
             int ms = mini_refresh_ms(ui.app);
             if (ms > 0 && now - s_last_periodic >= (int64_t)ms * 1000) {
@@ -1696,6 +1766,8 @@ void ui_start(void)
     ui.last_minute = -1;
     ui.last_active_us = esp_timer_get_time();
     ui.lock_clock = false;
+    ui.volume_edit = false;
+    ui.bat_soc = -1;
     s_ui_ready = true;
     xTaskCreate(ui_task, "ui", 14336, NULL, 4, NULL);
     ESP_LOGI(TAG, "UI ready");

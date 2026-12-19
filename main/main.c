@@ -6,6 +6,8 @@
 #include "web.h"
 #include "ui.h"
 #include "deepseek.h"
+#include "battery.h"
+#include "bsp/bsp_audio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -23,6 +25,7 @@ static void net_task(void *arg)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "net_start failed: %s", esp_err_to_name(err));
         aios_log("net_start failed: %s", esp_err_to_name(err));
+        battery_init_once();
         vTaskDelete(NULL);
         return;
     }
@@ -34,6 +37,7 @@ static void net_task(void *arg)
         aios_log("web UI ready on http://%s/", "192.168.4.1");
         ESP_LOGI(TAG, "heap after web: free=%u largest=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     }
+    battery_init_once();
     vTaskDelete(NULL);
 }
 
@@ -41,6 +45,7 @@ void app_main(void)
 {
     printf("\nAIOS Passport 1.0 booting\n");
     cfg_init();
+    bsp_audio_set_volume(cfg_get_u8("volume", 70));
     esp_err_t err = files_init();
     if (err == ESP_OK) {
         files_mkdir_p("/scripts");

@@ -111,7 +111,7 @@ static bool play_wav(const char *logical)
     if (!parse_wav(vp, &off, &len, &rate, &ch, &bits) || rate < 8000 || rate > 48000 || ch < 1 || ch > 2 || bits != 16) return false;
     if (bsp_audio_init() != ESP_OK) return false;
     if (bsp_audio_set_format(rate, 16, (uint8_t)ch) != ESP_OK) return false;
-    bsp_audio_set_volume(85);
+    bsp_audio_set_volume(cfg_get_u8("volume", 70));
     FILE *f = fopen(vp, "rb");
     if (!f) return false;
     fseek(f, off, SEEK_SET);

@@ -24,3 +24,7 @@ tools/fonts/*.ttf
 __pycache__/
 .venv/
 *.pyc
+
+# Platform-only merged image (contains an official bootloader; not for GitHub)
+dist/*merged*.bin
+docs/play/

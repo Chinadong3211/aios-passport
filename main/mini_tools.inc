@@ -180,7 +180,7 @@ static void tool_enter(int app)
     case APP_T_AUDIOTEST:
         ts.tone_on = false; ts.tone_freq = 440; ts.tone_phase = 0;
         ts.tone_ok = (bsp_audio_init() == ESP_OK && bsp_audio_set_format(16000, 16, 1) == ESP_OK);
-        if (ts.tone_ok) bsp_audio_set_volume(70);
+        if (ts.tone_ok) bsp_audio_set_volume(cfg_get_u8("volume", 70));
         break;
     case APP_T_PALETTE:
         ts.pal_sel = 0; ts.pal_r = 80; ts.pal_g = 140; ts.pal_b = 240; break;
