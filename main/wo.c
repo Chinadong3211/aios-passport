@@ -1,5 +1,6 @@
 #include "wo.h"
 #include "files.h"
+#include "mbedtls/sha256.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@ typedef struct {
     char version[24];
     char entry[64];
     char description[160];
+    char sha256[65];
     bool marker;
     bool center;
 } manifest_t;
@@ -74,6 +76,7 @@ static bool parse_manifest(const char *text, manifest_t *m)
         else if (!strcasecmp(key, "entry")) snprintf(m->entry, sizeof(m->entry), "%s", val);
         else if (!strcasecmp(key, "description") || !strcasecmp(key, "desc")) snprintf(m->description, sizeof(m->description), "%s", val);
         else if (!strcasecmp(key, "center") || !strcasecmp(key, "display")) m->center = (!strcasecmp(val, "1") || !strcasecmp(val, "true") || !strcasecmp(val, "center") || !strcasecmp(val, "yes"));
+        else if (!strcasecmp(key, "sha256") || !strcasecmp(key, "entry_sha256")) snprintf(m->sha256, sizeof(m->sha256), "%s", val);
     }
     return m->marker;
 }
@@ -207,6 +210,26 @@ static bool extract_entry(FILE *f, const zip_entry_t *e, const char *app_id, cha
     return true;
 }
 
+static bool verify_entry_sha256(FILE *f, const zip_entry_t *e, const char *expected, char *msg, size_t msgsz)
+{
+    if (!expected || !expected[0]) return true;
+    if (strlen(expected) != 64) { set_msg(msg, msgsz, "sha256 must be 64 hex characters"); return false; }
+    uint8_t *data = NULL; size_t len = 0;
+    if (!zip_read_entry(f, e, &data, &len, msg, msgsz)) return false;
+    unsigned char digest[32];
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    mbedtls_sha256_starts(&ctx, 0);
+    mbedtls_sha256_update(&ctx, data, len);
+    mbedtls_sha256_finish(&ctx, digest);
+    mbedtls_sha256_free(&ctx);
+    free(data);
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    if (strcasecmp(hex, expected)) { set_msg(msg, msgsz, "entry sha256 mismatch"); return false; }
+    return true;
+}
+
 bool wo_install(const char *logical_package, char *msg, size_t msgsz)
 {
     if (!wo_is_wo(logical_package)) { set_msg(msg, msgsz, "file name must end with .wo"); return false; }
@@ -251,6 +274,10 @@ bool wo_install(const char *logical_package, char *msg, size_t msgsz)
     }
     if (!entry_ent) {
         set_msg(msg, msgsz, "entry script from olp.sc not found in package");
+        goto done;
+    }
+    if (!verify_entry_sha256(f, entry_ent, man.sha256, emsg, sizeof(emsg))) {
+        set_msg(msg, msgsz, emsg[0] ? emsg : "entry sha256 mismatch");
         goto done;
     }
     /* refuse compressed entries up front */

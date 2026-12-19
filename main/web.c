@@ -435,7 +435,14 @@ esp_err_t net_start(void)
     esp_timer_create(&targs, &s_retry_timer);
 
     snprintf(s_ap_ssid, sizeof(s_ap_ssid), "AIOS-Passport");
-    snprintf(s_ap_pass, sizeof(s_ap_pass), "aipassport");
+    char ap_pass[64] = "";
+    bool has_ap_pass = cfg_get_str("ap_pass", "", ap_pass, sizeof(ap_pass));
+    if (!has_ap_pass || strlen(ap_pass) < 8) {
+        uint32_t r1 = esp_random(), r2 = esp_random();
+        snprintf(ap_pass, sizeof(ap_pass), "%08x%04x", (unsigned)r1, (unsigned)(r2 & 0xffff));
+        cfg_set_str("ap_pass", ap_pass);
+    }
+    snprintf(s_ap_pass, sizeof(s_ap_pass), "%s", ap_pass);
     wifi_config_t ap;
     memset(&ap, 0, sizeof(ap));
     snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "%s", s_ap_ssid);

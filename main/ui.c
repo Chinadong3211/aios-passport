@@ -803,7 +803,7 @@ static void open_text_app(int app)
     case APP_ABOUT:
         append_text(ui.text, UI_TEXT_CAP, &l,
             "AIOS Passport 1.0\n"
-            "专为 FoloToy AI Passport 设计的仿 iOS 桌面系统固件。\n"
+            "专为 FoloToy AI Passport 设计的 Phone-style launcher 桌面系统固件。\n"
             "61 个内置应用；主屏两页，包含“工具”“设备”“实用”“游戏”四个文件夹。\n"
             "实用文件夹有 20 个工具（分贝检测、秒表、计算器、换算等），游戏文件夹有 20 个小游戏。\n"
             "设置里可切换已保存 Wi-Fi、屏幕亮度、自动待机锁屏时间。\n"
@@ -820,7 +820,7 @@ static void open_text_app(int app)
             "【DeepSeek】\n在手机网页的 DeepSeek 页保存 API Key，并让设备连上可上网的 Wi-Fi。主屏长按 OK 唤醒并开始录音；DeepSeek 应用内按 OK 开始/停止说话，识别、思考和语音播报自动完成，长按 OK 返回。对话会记住最近几轮，历史记录在手机网页和日志文件里保留。助手可以按指令设置壁纸、安装 /packages 下的 .wo、运行 /scripts 下的脚本。\n\n"
             "【文件】\n网页 http://192.168.4.1/ 的“文件”页可以上传/下载/删除；设备文件根目录为 /，内置目录有 /scripts、/packages、/wallpapers、/notes、/apps。\n\n"
             "【脚本】\n在网页“脚本”页粘贴 sh 脚本，保存到 /scripts 后运行。支持 echo、ls、cd、pwd、cat、rm -rf、mkdir、rmdir、touch、cp、mv、head、tail、wc、df、free、uptime、date、uname、whoami、id、sleep、sh、export、install、reboot、clear、help。路径以 / 为根。\n\n"
-            "【.wo 安装包】\n.wo 是一个未压缩 ZIP（ZIP_STORED）文件，根目录必须有 olp.sc，并且 olp.sc 必须包含 AIPASSPORT 字样；还需 entry=main.sh（或其它脚本）与可选的 name/id/version。文件管理器和安装应用里选择 .wo 即可安装；网页“安装”页可直接上传安装。\n\n"
+            "【.wo 安装包】\n.wo 是一个未压缩 ZIP（ZIP_STORED）文件，根目录必须有 olp.sc，并且 olp.sc 必须包含 AIPASSPORT 字样；还需 entry=main.sh（或其它脚本）与可选的 name/id/version；可选 sha256=<入口脚本 SHA-256>，安装时会校验入口脚本。文件管理器和安装应用里选择 .wo 即可安装；网页“安装”页可直接上传安装。\n\n"
             "【壁纸】\n设置 - 壁纸可选择内置壁纸；也可以把 240x320、RGB565 大端原始数据（153600 字节）命名为 .rgb 上传到 /wallpapers，然后在壁纸应用里选择。\n");
         ui.mode = UI_TEXT;
         return;
