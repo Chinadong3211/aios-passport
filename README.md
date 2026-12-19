@@ -1,0 +1,144 @@
+# AIOS Passport
+
+面向 **FoloToy AI Passport**（ESP32‑C3 / 8 MB Flash / 无 PSRAM / 240×320 ST7789P3）的独立自定义固件：仿 iOS 桌面、文件管理、脚本与 `.wo` 应用、网页管理、DeepSeek 语音助手，以及自动锁屏、20 个实用工具和 20 个小游戏。
+
+> 非官方项目，与 FoloToy 无隶属关系。项目基于 FoloToy 公开的 AI Passport BSP（MIT）开发；没有浏览器内核，也没有蓝牙功能。
+
+## 功能
+
+- **桌面与文件夹**：两页、4×3 网格、共 61 个内置应用；“工具”“设备”“实用”“游戏”四个文件夹。文件夹内为可滚动列表，每屏 6 项，长按 UP/DOWN 跳 6 项。
+  - 工具：时钟、计时、日历、屏幕
+  - 设备：系统、关于、帮助、固件
+  - 实用（20）：分贝检测、秒表、计算器、单位换算、随机数、密码生成、倒数日、世界时钟、番茄钟、内存信息、存储信息、按键测试、屏幕测试、音频测试、调色板、网络信息、运行信息、文件统计、清理缓存、系统自检
+  - 游戏（20）：贪吃蛇、2048、打砖块、猜数字、猜拳、井字棋、扫雷、俄罗斯方块、打飞机、弹球、记忆翻牌、数字华容、反应测试、打地鼠、五子棋、猜大小、幸运转盘、节奏点击、接苹果、躲避陨石
+- **自动待机 / 锁屏**：设置 → 显示 → 自动待机锁屏（关闭、15 秒、30 秒、1 分钟、2 分钟、5 分钟，默认 1 分钟）和立即锁屏。空闲后熄屏锁定；按 OK 点亮并显示大字时间，再按 OK 回主屏。DeepSeek 语音任务进行时不会自动锁屏。
+- **软件电源键**：主屏长按 DOWN 立即熄屏锁定。物理电源键是独立硬件开关，直接控制供电，固件读不到它（约 0.5 秒开机、约 2 秒关机）。
+- **文件管理**：浏览、进入目录、查看文本、运行 `.sh`、安装 `.wo`、删除文件/文件夹。没有 root 权限检查，仅保护文件系统根目录。
+- **网页管理**（HTTP 80）：文件上传/下载/删除、脚本编辑与运行、`.wo` 上传安装、连接 Wi‑Fi、扫描网络、同步时间。
+- **迷你 Shell**：`echo ls cd pwd cat rm mkdir rmdir touch cp mv head tail wc df free uptime date uname whoami id sleep sh export install reboot clear help`；支持引号、分号、注释、`$变量`、重定向、`rm -rf`。
+- **DeepSeek 语音助手**：网页保存 API Key 到 NVS；设备连接可上网的 2.4 GHz Wi‑Fi 后，主屏长按 OK 唤醒录音，自动完成 ASR、对话和 TTS 播报。历史保存在 `/system/ds_history.jsonl`。助手能按指令设置壁纸、安装已有 `.wo`、运行已有 `.sh`。
+- **Wi‑Fi**：AP+STA 同时工作。网页设置可保存最多 8 个网络，设备设置可以切换已保存网络；只支持 2.4 GHz/WPA2 个人版网络的 STA 连接。
+- **壁纸**：5 张内置渐变壁纸；支持 `/wallpapers` 下 240×320 RGB565 大端 `.rgb` 文件。
+- **可安装应用**：`.wo` 是未压缩 ZIP（ZIP_STORED），必须带 `olp.sc` 且包含 `AIPASSPORT` 声明；安装到 `/apps/<id>/`。示例和打包脚本见 `samples/`、`tools/make_wo.py`。
+- **NVS / FATFS**：NVS 保存壁纸、亮度、Wi‑Fi 和自动锁屏设置；文件保存在 `storage` FATFS 分区。
+
+## 硬件与分区
+
+目标设备为 ESP32‑C3、8 MB Flash、无 PSRAM、ST7789P3 240×320、GPIO0 ADC 三键（UP/DOWN/OK）、ES8311 音频。标准版可用；体感版不使用体感传感器。
+
+本固件采用的 8 MB 分区布局（保留原厂 bootloader、factory 选择器和 slot_b）：
+
+```
+nvs      0x009000  0x6000
+phy_init 0x00f000  0x1000
+factory  0x010000  0xc0000   (原固件选择器，保留)
+otadata  0x0d0000  0x2000
+slot_a   0x0e0000  0x200000  (AIOS)
+storage  0x2e0000  0x190000  (FATFS)
+slot_b   0x470000  0x390000  (备用槽，保留)
+```
+
+只刷 AIOS 时写入分区表、otadata 和 slot_a；不写 `0x0` bootloader、`0x10000` factory 和 slot_b。若设备已经不是这套分区布局，先完整备份并确认布局再刷写。
+
+## 构建
+
+要求 ESP-IDF **5.5.3**（目标 `esp32c3`）和网络访问组件管理器。`idf_component.yml` 依赖 Espressif 的 `esp_codec_dev`；其余为 IDF 内置组件，没有 LVGL。
+
+```bash
+# 先安装并导出 ESP-IDF 5.5.3
+export IDF_PATH=/path/to/esp-idf-v5.5.3
+source "$IDF_PATH/export.sh"
+idf.py set-target esp32c3
+idf.py build
+```
+
+生成文件 `main/fonts.c` 和 `main/icons.c` 已提交到仓库，普通构建不需要字体文件。若修改了界面文字或图标并要重新生成：
+
+```bash
+./tools/fetch_fonts.sh
+python3 -m pip install pillow
+python3 tools/gen_assets.py
+```
+
+字库和图标字形由 **Noto Sans CJK SC / Noto Sans Mono**（SIL Open Font License 1.1）栅格化生成；字体许可证在 `licenses/`。字体文件本身不提交，按需由 `tools/fetch_fonts.sh` 下载。GB2312 之外的生僻字显示为 `?`。
+
+## 刷写
+
+```bash
+# 先 source ESP-IDF 的 export.sh，然后：
+./flash_aios.sh /dev/cu.usbmodemXXXX
+# Linux 串口示例：./flash_aios.sh /dev/ttyUSB0
+```
+
+脚本会先做一份 8 MB 全片备份到 `device-backup-*/`，再写分区表、otadata、slot_a。**备份包含 NVS（Wi‑Fi 密码、DeepSeek API Key 等），请只保留在本地，不要提交或上传。** 刷写前请确认串口和分区布局；需要恢复原厂固件时，用备份或原厂工具恢复。
+
+`dist/aios-passport-1.0-prebuild.zip` 是预编译发布包；`dist/aios-passport-1.0/HASHES.txt` 记录二进制哈希。构建后请以实际 `idf.py build` 产物为准。
+
+## 首次使用
+
+1. 设备开机后连接热点 **AIOS-Passport**，密码 `aipassport`，浏览器打开 `http://192.168.4.1/`。
+2. 网页“设置”页连接一个能上网的 2.4 GHz/WPA2 路由器网络；设备需要自己有互联网，手机连设备热点只用于访问管理页。
+3. 网页“DeepSeek”页保存 API Key。语音 ASR、对话和 TTS 都使用这个 Key。
+4. 网页“文件”“脚本”“安装”页可以管理设备；设备“设置”页可配置自动锁屏、壁纸、亮度和已保存 Wi‑Fi。
+
+## 按键
+
+| 操作 | 功能 |
+| --- | --- |
+| UP / DOWN 短按 | 移动选择、滚动文本/列表、文件夹内选择 |
+| OK 短按 | 打开/确认、计时器开始/停止、文本滚动时返回 |
+| 长按 OK | 返回主屏 / 退出文本 / 文件夹返回；DeepSeek 应用内中止并返回 |
+| 主屏长按 OK | 唤醒 DeepSeek 并开始录音 |
+| DeepSeek 应用内短按 OK | 开始/停止录音 |
+| DeepSeek 应用内长按 UP | 查看历史对话 |
+| 主屏长按 UP | 切换主屏页面（两页循环） |
+| 主屏长按 DOWN | 软件电源键：立即熄屏锁定 |
+| 熄屏时按 OK | 点亮屏幕，显示大字时间 |
+| 锁屏时钟按 OK | 解锁并回主屏 |
+| 文件夹内长按 UP/DOWN | 上下跳 6 项 |
+| 列表长按 UP | 删除当前选中项（无确认、无 root 校验） |
+
+物理电源键为硬件直连供电，固件读不到；熄屏请用主屏长按 DOWN 或设置里的立即锁屏。按键来自 GPIO0 的电阻分压 ADC：UP 0–150 mV，DOWN 150–447 mV，OK 447–1900 mV；长按约 650 ms 触发。
+
+## DeepSeek 说明
+
+- API Key 通过手机网页保存到设备 NVS，不上传到仓库；源码和发布包不包含用户 Key。
+- Wi‑Fi 必须由设备自己通过 STA 连接，企业 802.1X、纯 5 GHz 热点需要换用 2.4 GHz/WPA2 个人版路由器。
+- 录音最长 10 秒、16 kHz/16 bit/单声道；上下文保留最近 4 条消息，完整历史存 `/system/ds_history.jsonl`。
+- 上下文按 UTF‑8 字符边界截断；按字节硬切会让 DeepSeek 返回 HTTP 400。
+- 语音任务栈保持 16 KB；TLS 输入缓冲设为 `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=8192`；退出语音/音频工具时会释放 ES8311 和 I2S 资源。
+- 助手动作仅限设备上已有的壁纸、`.wo` 和 `.sh`，不会从互联网自动下载新包。
+
+## 安全与限制
+
+- 网页和 HTTP API **没有登录鉴权**，Shell 和文件管理没有权限隔离；默认热点密码为公开值。仅在可信的个人设备/局域网使用；不要暴露到公网。对外分享固件前请按需修改 AP 密码或增加认证。
+- NVS 中的 Wi‑Fi 密码和 DeepSeek API Key 以普通 NVS 条目保存；设备没有安全启动、Flash 加密和凭据保护机制。
+- 设备无 PSRAM，内存紧张；语音和 TLS 需要较大连续堆，避免在界面绘制里反复 `malloc/free`。
+- 没有浏览器内核；没有蓝牙功能；体感传感器未使用。
+- 扫描/连接 Wi‑Fi 时界面可能阻塞 1–2 秒；`sleep` 最长 60 秒。
+- 分贝检测为未校准估算；工具与游戏为三键轻量实现。
+- 自动待机是熄屏锁定，Wi‑Fi/DeepSeek 等后台任务继续运行。
+
+## 在设备上验证过的内容
+
+在 AI Passport 标准版实机上验证了启动、AP/STA Wi‑Fi、自动锁屏与软件电源键、40 个新工具/游戏的打开退出（无重启/崩溃）、分贝采样，以及 DeepSeek 对话、TTS/ASR 和完整语音任务。不同批次硬件和网络环境可能需要重新确认音频增益、按键电压窗口和 Wi‑Fi 信号。
+
+## 仓库结构
+
+```
+main/               固件源码（ui.c、web.c、deepseek.c、ds_voice.c、mini_tools.inc、mini_games.inc 等）
+main/bsp/           基于 FoloToy AI Passport 的显示/音频/I2C 适配（MIT）
+tools/              资源生成、.wo 打包、otadata 生成、截图转换、字体下载
+samples/            .wo 与脚本示例
+licenses/           FoloToy MIT、Noto OFL 等许可证
+partitions.csv      GPT 分区表
+sdkconfig.defaults  关键构建配置（提交）
+dist/               预编译产物
+```
+
+## 许可证与致谢
+
+- 本项目代码采用 **MIT License**，见 `LICENSE`。
+- 显示、音频和 BSP 适配基于 [FoloToy AI Passport](https://github.com/FoloToy/ai-passport) 的 MIT 许可代码，原许可全文见 `licenses/FoloToy-LICENSE.txt`。
+- 字形与图标栅格化使用 **Noto Sans CJK SC**、**Noto Sans Mono**，均采用 SIL Open Font License 1.1，许可证见 `licenses/`。
+- DeepSeek 与 FoloToy 的名称仅用于说明兼容性；本项目不是其官方产品。

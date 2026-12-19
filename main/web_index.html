@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIOS Passport</title>
+<style>
+:root{--bg:#0b0e14;--card:#161b26;--line:#283143;--fg:#e8edf5;--dim:#8b98ad;--blue:#4d9cff;--red:#ff5a66;--green:#30d158}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#0b0e14ee;backdrop-filter:blur(8px);z-index:5}
+h1{font-size:18px;margin:0;letter-spacing:.5px}.dim{color:var(--dim);font-size:12px}
+nav{display:flex;gap:8px;padding:10px 18px;flex-wrap:wrap}
+nav button{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:7px 13px;border-radius:9px;cursor:pointer}
+nav button.on{background:var(--blue);border-color:var(--blue);color:#00121f}
+main{padding:4px 18px 30px;max-width:1060px;margin:0 auto}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:12px;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,textarea,select,button{font:inherit;color:var(--fg);background:#0f1420;border:1px solid var(--line);border-radius:8px;padding:7px 9px}
+input[type=file]{padding:5px}button{cursor:pointer}button.primary{background:var(--blue);border-color:var(--blue);color:#00121f}button.danger{color:var(--red)}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 6px;border-bottom:1px solid #1e2635;vertical-align:middle}
+tr:last-child td{border-bottom:0}td.sz{color:var(--dim);white-space:nowrap;width:90px}
+a{color:var(--blue);text-decoration:none}textarea{width:100%;min-height:170px;font-family:ui-monospace,Menlo,monospace;font-size:13px}
+pre{background:#0f1420;border:1px solid var(--line);border-radius:9px;padding:10px;white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto;min-height:28px}
+.grow{flex:1;min-width:150px}.muted{color:var(--dim)}.ok{color:var(--green)}.err{color:var(--red)}
+#toast{position:fixed;right:16px;bottom:16px;background:#20293a;border:1px solid var(--line);padding:9px 13px;border-radius:10px;display:none;max-width:80vw}
+</style></head><body>
+<header><h1>AIOS Passport</h1><div class="dim" id="headstatus">loading…</div></header>
+<nav>
+<button data-tab="files" class="on">文件</button><button data-tab="scripts">脚本</button><button data-tab="packages">.wo 安装</button><button data-tab="deepseek">DeepSeek</button><button data-tab="settings">设置</button>
+</nav>
+<main>
+<section id="files" class="on">
+<div class="card"><div class="row"><button id="up">上一级</button><input id="path" class="grow" value="/"><button id="go">打开</button><button id="mkdir">新建文件夹</button></div>
+<div class="row" style="margin-top:8px"><input id="upload" type="file" multiple><button id="uploadbtn" class="primary">上传到当前目录</button><span class="muted" id="fmsg"></span></div></div>
+<div class="card"><table><thead><tr><th>名称</th><th>大小</th><th></th></tr></thead><tbody id="filelist"></tbody></table></div>
+</section>
+<section id="scripts">
+<div class="card"><div class="row"><span class="muted">脚本文件</span><select id="scriptlist"></select><button id="loadscript">读取</button><button id="runscript">运行</button><button id="deletescript" class="danger">删除</button></div></div>
+<div class="card"><div class="row"><span class="muted">/scripts/</span><input id="scriptname" class="grow" value="demo.sh"><button id="savescript">保存</button><button id="runsource" class="primary">直接运行下方脚本</button></div>
+<textarea id="editor" spellcheck="false"># AIOS mini shell example
+echo "Hello from AIOS"
+ls /
+echo "files:" > /notes/list.txt
+ls / >> /notes/list.txt
+cat /notes/list.txt
+</textarea>
+<div class="muted" style="margin-top:6px">支持 echo / ls / cd / pwd / cat / rm -rf / mkdir / touch / cp / mv / df / free / sh / export / install 等。脚本保存在 /scripts，路径以 / 为根。</div></div>
+<pre id="scriptout">就绪</pre>
+</section>
+<section id="packages">
+<div class="card"><div class="row"><input id="pkgfile" type="file" accept=".wo"><button id="pkginstall" class="primary">上传并安装 .wo</button><span class="muted" id="pkgmsg"></span></div>
+<div class="muted" style="margin-top:8px">包必须是未压缩 ZIP，根目录包含 olp.sc，且 olp.sc 中必须声明 AIPASSPORT；否则拒绝安装。</div></div>
+<div class="card"><h3 style="margin:0 0 8px;font-size:15px">已安装应用</h3><table><tbody id="applist"></tbody></table></div>
+<pre id="pkgout">就绪</pre>
+</section>
+<section id="deepseek">
+<div class="card"><h3 style="margin:0 0 8px;font-size:15px">DeepSeek API Key</h3>
+<div class="row"><input id="ds_key" class="grow" type="password" placeholder="sk-..."><button id="ds_savekey" class="primary">保存到设备</button><span class="muted" id="ds_keystatus">…</span></div>
+<div class="muted" style="margin-top:8px">在 platform.deepseek.com 获取。Key 只保存在设备 NVS；先在“设置”页让设备连接可上网的 Wi‑Fi。</div></div>
+<div class="card"><h3 style="margin:0 0 8px;font-size:15px">DeepSeek 对话</h3>
+<div class="row"><input id="ds_input" class="grow" placeholder="输入文字（设备桌面 DeepSeek 应用支持语音）"><button id="ds_send" class="primary">发送</button></div>
+<pre id="ds_out">就绪</pre></div>
+<div class="card"><div class="row"><button id="ds_history_load">查看历史对话</button><button id="ds_history_clear" class="danger">清空历史</button></div><pre id="ds_history">…</pre></div>
+</section>
+<section id="settings">
+<div class="card"><h3 style="margin:0 0 8px;font-size:15px">设备热点</h3><div id="apinfo" class="muted">…</div></div>
+<div class="card"><h3 style="margin:0 0 8px;font-size:15px">连接路由器 Wi-Fi（可选）</h3>
+<div class="row"><input id="ssid" class="grow" placeholder="Wi-Fi 名称"><input id="pass" class="grow" placeholder="密码" type="password"><button id="wificonnect" class="primary">连接</button><button id="wifiscan">扫描</button></div>
+<div id="scanresult" class="muted" style="margin-top:8px">设备只扫描 2.4GHz 无线网络。点“扫描”，再点下面出现的 Wi‑Fi 名称自动填入 SSID，输入密码后点“连接”。</div></div>
+<div class="card"><h3 style="margin:0 0 8px;font-size:15px">系统</h3><div id="sysinfo" class="muted">…</div>
+<div class="row" style="margin-top:10px"><button id="synctime">同步电脑时间</button><button id="openhome">回到主屏</button><button id="snap" class="muted">屏幕截图</button></div></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let cur='/';
+function toast(t,err){const e=$('toast');e.textContent=t;e.style.display='block';e.style.color=err?'var(--red)':'var(--green)';clearTimeout(window._tt);window._tt=setTimeout(()=>e.style.display='none',3500)}
+function enc(s){return encodeURIComponent(s)}
+async function get(t){const r=await fetch(t,{cache:'no-store'});return await r.text()}
+async function post(t,b){const r=await fetch(t,{method:'POST',body:b});return await r.text()}
+function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB'}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));document.querySelectorAll('section').forEach(x=>x.classList.remove('on'));b.classList.add('on');$(b.dataset.tab).classList.add('on');if(b.dataset.tab==='settings')loadStatus();if(b.dataset.tab==='packages')loadApps();if(b.dataset.tab==='scripts')loadScripts();if(b.dataset.tab==='deepseek'){loadStatus();loadDSHistory();}});
+async function loadFiles(p=cur){cur=p;$('path').value=p;let d=JSON.parse(await get('/api/list?path='+enc(p)));let h='';if(p!=='/'){let up=p.replace(/\/[^\/]+$/,'');if(!up)up='/';h+=`<tr><td><a href="#" data-p="${esc(up)}">..</a></td><td></td><td></td></tr>`}
+for(const e of (d.entries||[])){let full=p==='/'?('/'+e.name):(p+'/'+e.name);let nm=e.dir?`<a href="#" data-p="${esc(full)}">${esc(e.name)}/</a>`:`<a href="/api/download?path=${enc(full)}">${esc(e.name)}</a>`;h+=`<tr><td>${nm}</td><td class="sz">${e.dir?'':fmt(e.size)}</td><td style="width:72px"><button class="danger" data-del="${esc(full)}">删除</button></td></tr>`}
+$('filelist').innerHTML=h||'<tr><td class="muted">空目录</td></tr>';document.querySelectorAll('#filelist [data-p]').forEach(a=>a.onclick=ev=>{ev.preventDefault();loadFiles(a.dataset.p)});document.querySelectorAll('#filelist [data-del]').forEach(b=>b.onclick=async()=>{if(!confirm('删除 '+b.dataset.del+' ?'))return;let r=await post('/api/delete?path='+enc(b.dataset.del));toast(r,r!=='OK');loadFiles(cur)});$('up').onclick=()=>{let up=cur.replace(/\/[^\/]+$/,'');loadFiles(up||'/')}}
+$('go').onclick=()=>loadFiles($('path').value||'/');$('up').onclick=()=>{let up=cur.replace(/\/[^\/]+$/,'');loadFiles(up||'/')};
+$('uploadbtn').onclick=async()=>{let fs=$('upload').files;if(!fs.length){toast('先选择文件',1);return}for(const f of fs){let dest=(cur==='/'?'':cur)+'/'+f.name;let r=await post('/api/write?path='+enc(dest),f);$('fmsg').textContent=r;if(r!=='OK'){toast(r,1);break}} $('upload').value='';loadFiles(cur)};
+$('mkdir').onclick=async()=>{let n=prompt('文件夹名称');if(!n)return;let d=(cur==='/'?'':cur)+'/'+n;let r=await post('/api/mkdir?path='+enc(d));toast(r,r!=='OK');loadFiles(cur)};
+async function loadScripts(){let d=await get('/api/list?path=/scripts');let s='';try{for(const e of JSON.parse(d).entries||[]){if(!e.dir&&e.name.endsWith('.sh'))s+=`<option>${esc(e.name)}</option>`}}catch(e){} $('scriptlist').innerHTML=s||'<option value="">（无脚本）</option>'}
+$('loadscript').onclick=async()=>{let n=$('scriptlist').value;if(!n)return;let d=await get('/api/download?path='+enc('/scripts/'+n));$('scriptname').value=n;$('editor').value=d};
+$('savescript').onclick=async()=>{let n=$('scriptname').value.trim();if(!n)return;if(!n.endsWith('.sh'))n+='.sh';let r=await post('/api/write?path='+enc('/scripts/'+n),$('editor').value);toast(r,r!=='OK');loadScripts()};
+$('runscript').onclick=async()=>{let n=$('scriptlist').value;if(!n)return;let r=await post('/api/run_file?path='+enc('/scripts/'+n));$('scriptout').textContent=r;loadStatus()};
+$('runsource').onclick=async()=>{let r=await post('/api/run',$('editor').value);$('scriptout').textContent=r;loadStatus()};
+$('deletescript').onclick=async()=>{let n=$('scriptlist').value;if(!n)return;if(!confirm('删除 '+n+' ?'))return;let r=await post('/api/delete?path='+enc('/scripts/'+n));toast(r,r!=='OK');loadScripts()};
+async function loadApps(){let d=await get('/api/apps');let h='';try{for(const a of JSON.parse(d).apps||[]){h+=`<tr><td><b>${esc(a.name)}</b> <span class="muted">${esc(a.id)} ${esc(a.version||'')}</span></td><td style="width:70px"><button data-runapp="${esc(a.id)}">运行</button></td></tr>`}}catch(e){} $('applist').innerHTML=h||'<tr><td class="muted">还没有安装应用</td></tr>';document.querySelectorAll('#applist [data-runapp]').forEach(b=>b.onclick=async()=>{let r=await post('/api/run_app?id='+enc(b.dataset.runapp));$('pkgout').textContent=r})}
+$('pkginstall').onclick=async()=>{let f=$('pkgfile').files[0];if(!f){toast('先选择 .wo 文件',1);return}$('pkgmsg').textContent='安装中…';let r=await post('/api/install?name='+enc(f.name),f);$('pkgout').textContent=r;$('pkgmsg').textContent='';loadApps()};
+async function loadStatus(){let d=JSON.parse(await get('/api/status'));$('headstatus').textContent=(d.sta_ip&&d.sta_ip!=='0.0.0.0'?('LAN '+d.sta_ip+' · '):'')+'AP '+d.ap_ip;$('apinfo').innerHTML=`热点名：<b>${esc(d.ap_ssid)}</b>　密码：<b>${esc(d.ap_pass)}</b>　地址：<b>${esc(d.ap_ip)}</b><br>局域网：${d.sta_connected?('已连接 '+esc(d.sta_ip)+' RSSI '+d.rssi+' dBm'):('未连接'+(d.sta_ssid?('，正在尝试 '+esc(d.sta_ssid)):''))}`;$('sysinfo').innerHTML=`版本 ${esc(d.version)}　运行 ${d.uptime}s　可用内存 ${fmt(d.heap)}　存储可用 ${fmt(d.storage_free)} / ${fmt(d.storage_total)}<br>${esc(d.hint||'')}`; $('ds_keystatus').textContent=d.ds_key?'API Key 已保存':'API Key 未设置';}
+$('wificonnect').onclick=async()=>{let r=await post('/api/wifi?ssid='+enc($('ssid').value)+'&pass='+enc($('pass').value));toast(r,r!=='OK');setTimeout(loadStatus,2500)};
+$('wifiscan').onclick=async()=>{
+  let box=$('scanresult'); box.textContent='设备扫描 2.4GHz 网络中…';
+  let t=await get('/api/scan'), d=null; try{d=JSON.parse(t)}catch(e){}
+  box.textContent='';
+  if(!d||!d.aps){box.textContent='扫描失败：'+t;return}
+  if(!d.aps.length){box.textContent='设备在 2.4GHz 没有扫到任何 Wi-Fi（手机能连的热点可能是 5GHz，或距离太远）';return}
+  let names={0:'开放',1:'WEP',2:'WPA',3:'WPA2',4:'WPA/WPA2',5:'WPA2企业',6:'WPA3',7:'WPA2/WPA3'};
+  box.append('设备看到的 2.4GHz Wi-Fi（点名称自动填入）：');
+  for(let ap of d.aps){
+    if(!ap.ssid) continue;
+    let b=document.createElement('button'); b.className='muted';
+    b.style.margin='3px'; b.style.display='inline-block';
+    b.textContent=ap.ssid+' · '+Math.round(ap.rssi)+' dBm · '+(names[ap.auth]||('类型'+ap.auth));
+    b.onclick=()=>{$('ssid').value=ap.ssid;$('pass').value='';$('pass').focus();};
+    box.append(document.createElement('br'),b);
+  }
+};
+$('synctime').onclick=()=>syncTime();async function syncTime(){let r=await post('/api/time?epoch='+Math.floor(Date.now()/1000));toast('时间已同步',r!=='OK')}
+$('openhome').onclick=()=>post('/api/key?k=home');$('snap').onclick=()=>{window.open('/api/screenshot','_blank')};
+
+async function loadDSHistory(){let t=await get('/api/deepseek/history');let lines=t.split('\n').filter(x=>x.trim());let out='';for(const line of lines){try{let j=JSON.parse(line);out+=(j.role==='user'?'你：':'DeepSeek：')+j.content+'\n\n'}catch(e){}}$('ds_history').textContent=out||'（暂无历史）'}
+$('ds_savekey').onclick=async()=>{let k=$('ds_key').value.trim();if(!k){toast('先输入 API Key',1);return}let r=await post('/api/deepseek/key',k);$('ds_key').value='';toast(r,r!=='OK');loadStatus()};
+$('ds_send').onclick=async()=>{let t=$('ds_input').value.trim();if(!t)return;$('ds_out').textContent='DeepSeek 思考中…';let r=await post('/api/deepseek/chat',t);$('ds_out').textContent=r;$('ds_input').value='';loadDSHistory()};
+$('ds_input').onkeydown=e=>{if(e.key==='Enter')$('ds_send').click()};
+$('ds_history_load').onclick=loadDSHistory;
+$('ds_history_clear').onclick=async()=>{if(!confirm('清空全部 DeepSeek 历史？'))return;let r=await post('/api/deepseek/clear');toast(r,r!=='OK');loadDSHistory()};
+loadDSHistory();
+
+loadStatus();loadFiles('/');loadScripts();loadApps();syncTime();setInterval(loadStatus,5000);
+</script></body></html>

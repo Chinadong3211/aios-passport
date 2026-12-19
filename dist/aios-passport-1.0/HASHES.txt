@@ -1,0 +1,4 @@
+AIOS Passport 1.0 prebuilt artifacts
+537b87d9de0c8bb13666ce1ff9ae7b17408bd1b9acb7c558c6f37fdb39522404  aios_passport.bin
+9c39bf3291fc42867e261fcc5689664c32464910204f51494096f689bdc1ec6d  partition-table.bin
+8ba3b110139f45443d4f268d1a3373ef99a1718b71d51664531b83ee2d4b91a3  otadata-slot-a.bin

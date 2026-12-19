@@ -1,0 +1,10 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# 保留原切换器的 factory 选择器、otadata、slot_b 原地址；
+# 只缩小 slot_a，把尾部划成 1.56MB 的 FAT 数据区。
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0xc0000,
+otadata,  data, ota,     0xd0000,  0x2000,
+slot_a,   app,  ota_0,   0xe0000,  0x200000,
+storage,  data, fat,     0x2e0000, 0x190000,
+slot_b,   app,  ota_1,   0x470000, 0x390000,

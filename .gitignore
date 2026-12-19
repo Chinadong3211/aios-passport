@@ -1,0 +1,26 @@
+# Build output / IDF generated files
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+dependencies.lock.bak
+*.log
+flash_args
+flasher_args.json
+
+# Local device backups and serial captures (may contain NVS, Wi-Fi passwords or API keys)
+device-backup*/
+serial-*.txt
+*.rgb
+!samples/wallpapers/*.rgb
+*.orig
+
+# Local fonts downloaded by tools/fetch_fonts.sh (generated C files are committed)
+tools/fonts/*.otf
+tools/fonts/*.ttf
+
+# Editor / OS
+.DS_Store
+__pycache__/
+.venv/
+*.pyc
