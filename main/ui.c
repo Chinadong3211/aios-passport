@@ -584,10 +584,24 @@ static void load_apps(void)
     if (ui.sel >= ui.nitems) ui.sel = ui.nitems - 1;
 }
 
+static bool partition_has_bootable_app(esp_partition_subtype_t sub)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, sub, NULL);
+    if (!p) return false;
+    uint8_t magic = 0;
+    if (esp_partition_read(p, 0, &magic, 1) != ESP_OK || magic != 0xE9) return false;
+    uint32_t app_magic = 0;
+    if (esp_partition_read(p, 32, &app_magic, sizeof(app_magic)) != ESP_OK) return false;
+    return app_magic == 0xABCD5432u;   /* ESP-IDF app descriptor magic */
+}
+
 static void load_firmware(void)
 {
     ui.nitems = 0;
-    set_item(ui.nitems++, "重启到固件选择器", "factory", IK_SETTING, false, 0);
+    if (partition_has_bootable_app(ESP_PARTITION_SUBTYPE_APP_FACTORY))
+        set_item(ui.nitems++, "重启到固件选择器", "factory", IK_SETTING, false, 0);
+    else
+        set_item(ui.nitems++, "原厂系统未安装（0x0）", "factory_absent", IK_SETTING, false, 0);
     set_item(ui.nitems++, "切换到槽 B 并重启", "slotb", IK_SETTING, false, 0);
     set_item(ui.nitems++, "重启当前系统（槽 A）", "slota", IK_SETTING, false, 0);
 }
@@ -868,6 +882,15 @@ static void firmware_action(const char *action)
 {
     char msg[256] = "";
     esp_err_t err = ESP_OK;
+    if (!strcmp(action, "factory_absent") ||
+        (!strcmp(action, "factory") && !partition_has_bootable_app(ESP_PARTITION_SUBTYPE_APP_FACTORY))) {
+        show_result("固件",
+            "当前是 0x0 完整镜像安装，没有原厂系统或固件选择器。\n"
+            "当前系统仍在槽 A，可继续使用。\n"
+            "如需原厂系统，请用安装前的完整备份恢复。\n",
+            UI_LIST, ui.app);
+        return;
+    }
     if (!strcmp(action, "factory")) {
         const esp_partition_t *ota = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
         if (!ota) { snprintf(msg, sizeof(msg), "找不到 otadata 分区"); }
@@ -879,16 +902,13 @@ static void firmware_action(const char *action)
     } else if (!strcmp(action, "slotb") || !strcmp(action, "slota")) {
         esp_partition_subtype_t sub = !strcmp(action, "slotb") ? ESP_PARTITION_SUBTYPE_APP_OTA_1 : ESP_PARTITION_SUBTYPE_APP_OTA_0;
         const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, sub, NULL);
-        if (!p) { snprintf(msg, sizeof(msg), "找不到目标槽分区"); }
-        else {
-            uint8_t magic = 0;
-            err = esp_partition_read(p, 0, &magic, 1);
-            if (err != ESP_OK || magic != 0xE9) snprintf(msg, sizeof(msg), "目标槽里没有可启动固件（magic=0x%02X）", magic);
-            else {
-                err = esp_ota_set_boot_partition(p);
-                if (err == ESP_OK) { sys_reboot_later(250); snprintf(msg, sizeof(msg), "正在切换到槽 %c 并重启...", action[4] == 'b' ? 'B' : 'A'); }
-                else snprintf(msg, sizeof(msg), "切换启动分区失败：%s", esp_err_to_name(err));
-            }
+        if (!p || !partition_has_bootable_app(sub)) {
+            snprintf(msg, sizeof(msg), "槽 %c 里没有可启动固件，无法切换。\n当前重启仍回到当前系统，可继续使用。",
+                     !strcmp(action, "slotb") ? 'B' : 'A');
+        } else {
+            err = esp_ota_set_boot_partition(p);
+            if (err == ESP_OK) { sys_reboot_later(250); snprintf(msg, sizeof(msg), "正在切换到槽 %c 并重启...", action[4] == 'b' ? 'B' : 'A'); }
+            else snprintf(msg, sizeof(msg), "切换启动分区失败：%s", esp_err_to_name(err));
         }
     } else snprintf(msg, sizeof(msg), "未知固件操作");
     show_result("固件", msg, UI_LIST, ui.app);
