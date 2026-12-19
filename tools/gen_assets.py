@@ -22,19 +22,44 @@ for _font in (CN_FONT, MONO_FONT):
 # ---------------------------------------------------------------------------
 # 8x12 ASCII font (codepoints 32..126), 1 byte per row (bit7 = leftmost pixel)
 # ---------------------------------------------------------------------------
+GLYPH_THRESHOLD = 64
+
 def make_ascii():
-    f = ImageFont.truetype(MONO_FONT, 11)
+    # Keep a shared baseline across all ASCII glyphs, but center the glyph box
+    # vertically inside the 8x12 cell. Menlo and Noto Sans Mono have different
+    # ascender/descender metrics, so using a hard-coded y offset clips descenders.
+    size = 11
+    while True:
+        f = ImageFont.truetype(MONO_FONT, size)
+        boxes = {}
+        for cp in range(32, 127):
+            ch = chr(cp)
+            bb = f.getbbox(ch)
+            if bb:
+                boxes[cp] = bb
+        min_top = min(bb[1] for bb in boxes.values())
+        max_bottom = max(bb[3] for bb in boxes.values())
+        max_width = max(bb[2] - bb[0] for bb in boxes.values())
+        if max_bottom - min_top <= 12 and max_width <= 8:
+            break
+        size -= 1
+        if size < 8:
+            sys.exit('ASCII font does not fit in 8x12')
+    yoff = (12 - (max_bottom - min_top)) // 2 - min_top
     glyphs = []
     for cp in range(32, 127):
         ch = chr(cp)
         im = Image.new('L', (8, 12), 0)
         d = ImageDraw.Draw(im)
-        d.text((0, -1), ch, font=f, fill=255)
+        bb = boxes.get(cp)
+        if bb:
+            xoff = (8 - (bb[2] - bb[0])) // 2 - bb[0]
+            d.text((xoff, yoff), ch, font=f, fill=255)
         rows = []
         for y in range(12):
             b = 0
             for x in range(8):
-                if im.getpixel((x, y)) >= 96:
+                if im.getpixel((x, y)) >= GLYPH_THRESHOLD:
                     b |= 1 << (7 - x)
             rows.append(b)
         glyphs.append(rows)
@@ -59,17 +84,37 @@ def gb2312_level1():
     return sorted(chars, key=ord)
 
 def make_cjk():
-    f = ImageFont.truetype(CN_FONT, 15)
+    chars = gb2312_level1()
+    size = 15
+    while True:
+        f = ImageFont.truetype(CN_FONT, size)
+        boxes = {}
+        for ch in chars:
+            bb = f.getbbox(ch)
+            if bb:
+                boxes[ch] = bb
+        min_top = min(bb[1] for bb in boxes.values())
+        max_bottom = max(bb[3] for bb in boxes.values())
+        max_width = max(bb[2] - bb[0] for bb in boxes.values())
+        if max_bottom - min_top <= 16 and max_width <= 16:
+            break
+        size -= 1
+        if size < 10:
+            sys.exit('CJK font does not fit in 16x16')
+    yoff = (16 - (max_bottom - min_top)) // 2 - min_top
     entries = []
-    for ch in gb2312_level1():
+    for ch in chars:
         im = Image.new('L', (16, 16), 0)
         d = ImageDraw.Draw(im)
-        d.text((0, -1), ch, font=f, fill=255)
+        bb = boxes.get(ch)
+        if bb:
+            xoff = (16 - (bb[2] - bb[0])) // 2 - bb[0]
+            d.text((xoff, yoff), ch, font=f, fill=255)
         bits = bytearray()
         for y in range(16):
             row = 0
             for x in range(16):
-                if im.getpixel((x, y)) >= 96:
+                if im.getpixel((x, y)) >= GLYPH_THRESHOLD:
                     row |= 1 << (15 - x)
             bits += struct.pack('>H', row)
         entries.append((ord(ch), bytes(bits)))
