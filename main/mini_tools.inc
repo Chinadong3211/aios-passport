@@ -31,8 +31,8 @@ static void tool_frame(Canvas *c, const char *title, const char *foot)
 {
     fill_rect(c, 0, 0, AIOS_W, AIOS_H, C_BG);
     draw_status_bar(c);
-    draw_text(c, 10, 20, title, C_TEXT, 1);
-    fill_rect(c, 0, 42, AIOS_W, 1, RGB565(32, 42, 58));
+    draw_page_title(c, title, NULL);
+    fill_round_rect(c, 8, 52, AIOS_W - 16, 236, 12, C_CARD);
     if (foot) draw_text(c, 6, 301, foot, C_DIM, 1);
 }
 

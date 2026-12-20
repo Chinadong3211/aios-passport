@@ -4,6 +4,8 @@
 #include "wo.h"
 #include "shell.h"
 #include "config.h"
+#include "sysapi.h"
+#include "battery.h"
 #include "input.h"
 #include "ui.h"
 #include "deepseek.h"
@@ -576,11 +578,13 @@ static esp_err_t h_status(httpd_req_t *req)
     json_escape(s_ap_ssid, ap_ssid, sizeof(ap_ssid)); json_escape(s_ap_pass, ap_pass, sizeof(ap_pass)); json_escape(s_sta_ip, sta_ip, sizeof(sta_ip)); json_escape(s_sta_ssid, sta_ssid, sizeof(sta_ssid));
     snprintf(buf, sizeof(buf),
         "{\"ap_ssid\":\"%s\",\"ap_pass\":\"%s\",\"ap_ip\":\"%s\",\"sta_ip\":\"%s\",\"sta_ssid\":\"%s\",\"sta_connected\":%s,\"rssi\":%d,"
-        "\"heap\":%u,\"uptime\":%lld,\"storage_total\":%llu,\"storage_free\":%llu,\"version\":\"1.0\",\"ds_key\":%s,"
+        "\"heap\":%u,\"uptime\":%lld,\"storage_total\":%llu,\"storage_free\":%llu,\"version\":\"1.1.1\",\"ds_key\":%s,\"render_ms\":%u,"
+        "\"volume\":%u,\"brightness\":%u,\"autolock\":%u,\"battery\":%d,"
         "\"hint\":\"浏览器打开 http://%s 管理文件与脚本\"}",
         ap_ssid, ap_pass, s_ap_ip, sta_ip, sta_ssid, connected ? "true" : "false", rssi,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (long long)(esp_timer_get_time() / 1000000),
-        (unsigned long long)total, (unsigned long long)freeb, ds_has_key() ? "true" : "false", s_ap_ip);
+        (unsigned long long)total, (unsigned long long)freeb, ds_has_key() ? "true" : "false", (unsigned)ui_last_render_ms(),
+        (unsigned)aios_volume_get(), (unsigned)aios_brightness_get(), (unsigned)aios_autolock_get(), battery_soc(), s_ap_ip);
     return send_json(req, buf);
 }
 

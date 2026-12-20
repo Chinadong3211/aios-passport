@@ -35,12 +35,14 @@
 static const char *TAG = "ui";
 
 #define RGB565(r,g,b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
-#define C_BG       RGB565(11,14,20)
-#define C_BAR      RGB565(4,7,12)
-#define C_TEXT     RGB565(232,237,245)
-#define C_DIM      RGB565(140,152,175)
-#define C_ACCENT   RGB565(77,156,255)
-#define C_SEL      RGB565(30,76,132)
+#define C_BG       RGB565(8,12,23)
+#define C_BAR      RGB565(5,8,16)
+#define C_TEXT     RGB565(242,246,255)
+#define C_DIM      RGB565(139,156,186)
+#define C_ACCENT   RGB565(102,184,255)
+#define C_SEL      RGB565(24,52,92)
+#define C_CARD     RGB565(15,24,44)
+#define C_LINE     RGB565(28,42,68)
 #define C_BLACK    RGB565(0,0,0)
 #define C_WHITE    RGB565(255,255,255)
 
@@ -139,7 +141,7 @@ static const int folder_apps[HOME_FOLDER_COUNT][FOLDER_MAX_APPS] = {
 static void mini_exit(int app);
 static ui_state_t ui;
 static SemaphoreHandle_t s_ui_lock;
-static uint16_t s_strip[AIOS_W * AIOS_STRIP_H];
+static uint16_t s_strip[2][AIOS_W * AIOS_STRIP_H];
 static bool s_ui_ready;
 static int64_t s_last_periodic;
 
@@ -156,7 +158,11 @@ static void fill_rect(Canvas *c, int x, int y, int w, int h, uint16_t col)
 {
     int x0 = x < 0 ? 0 : x, y0 = y < c->y0 ? c->y0 : y;
     int x1 = x + w > AIOS_W ? AIOS_W : x + w, y1 = y + h > c->y0 + c->h ? c->y0 + c->h : y + h;
-    for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) put_px(c, xx, yy, col);
+    uint16_t sw = (uint16_t)((col >> 8) | (col << 8));
+    for (int yy = y0; yy < y1; yy++) {
+        uint16_t *row = c->buf + (yy - c->y0) * AIOS_W;
+        for (int xx = x0; xx < x1; xx++) row[xx] = sw;
+    }
 }
 
 static bool in_round(int x, int y, int rx, int ry, int rw, int rh, int r)
@@ -170,7 +176,9 @@ static bool in_round(int x, int y, int rx, int ry, int rw, int rh, int r)
 
 static void outline_round_rect(Canvas *c, int x, int y, int w, int h, int r, int thick, uint16_t col)
 {
-    for (int yy = y; yy < y + h; yy++) for (int xx = x; xx < x + w; xx++) {
+    int yy0 = y < c->y0 ? c->y0 : y;
+    int yy1 = y + h > c->y0 + c->h ? c->y0 + c->h : y + h;
+    for (int yy = yy0; yy < yy1; yy++) for (int xx = x; xx < x + w; xx++) {
         if (in_round(xx, yy, x, y, w, h, r) &&
             !in_round(xx, yy, x + thick, y + thick, w - 2 * thick, h - 2 * thick, r > thick ? r - thick : 0))
             put_px(c, xx, yy, col);
@@ -179,28 +187,54 @@ static void outline_round_rect(Canvas *c, int x, int y, int w, int h, int r, int
 
 static void fill_round_rect(Canvas *c, int x, int y, int w, int h, int r, uint16_t col)
 {
-    for (int yy = y; yy < y + h; yy++) for (int xx = x; xx < x + w; xx++)
-        if (in_round(xx, yy, x, y, w, h, r)) put_px(c, xx, yy, col);
+    int y0 = y < c->y0 ? c->y0 : y;
+    int y1 = y + h > c->y0 + c->h ? c->y0 + c->h : y + h;
+    uint16_t sw = (uint16_t)((col >> 8) | (col << 8));
+    for (int yy = y0; yy < y1; yy++) {
+        int xl = x, xr = x + w - 1;
+        while (xl <= xr && !in_round(xl, yy, x, y, w, h, r)) xl++;
+        while (xr >= xl && !in_round(xr, yy, x, y, w, h, r)) xr--;
+        if (xl > xr) continue;
+        if (xl < 0) xl = 0;
+        if (xr >= AIOS_W) xr = AIOS_W - 1;
+        uint16_t *row = c->buf + (yy - c->y0) * AIOS_W;
+        for (int xx = xl; xx <= xr; xx++) row[xx] = sw;
+    }
 }
 
 static void draw_mini_icon(Canvas *c, int app, int x, int y, int size)
 {
-    for (int yy = 0; yy < size; yy++) for (int xx = 0; xx < size; xx++) {
-        int sx = xx * 32 / size, sy = yy * 32 / size;
-        if (app_icon_mask[app][sy] & (1u << (31 - sx)))
-            put_px(c, x + xx, y + yy, app_icon_rgb[app][sy * 32 + sx]);
+    if (y + size <= c->y0 || y >= c->y0 + c->h || x >= AIOS_W || x + size <= 0) return;
+    for (int yy = 0; yy < size; yy++) {
+        int dy = y + yy;
+        if (dy < c->y0 || dy >= c->y0 + c->h) continue;
+        int sy = yy * 32 / size;
+        uint32_t mask = app_icon_mask[app][sy];
+        uint16_t *dst = c->buf + (dy - c->y0) * AIOS_W;
+        for (int xx = 0; xx < size; xx++) {
+            int dx = x + xx;
+            if (dx < 0 || dx >= AIOS_W) continue;
+            int sx = xx * 32 / size;
+            if (mask & (1u << (31 - sx))) {
+                uint16_t col = app_icon_rgb[app][sy * 32 + sx];
+                dst[dx] = (uint16_t)((col >> 8) | (col << 8));
+            }
+        }
     }
 }
 
-static void draw_folder_icon(Canvas *c, int folder, int x, int y)
+static void draw_folder_icon(Canvas *c, int folder, int x, int y, int size)
 {
-    fill_round_rect(c, x, y, 32, 32, 7, RGB565(48, 56, 76));
-    outline_round_rect(c, x, y, 32, 32, 7, 1, RGB565(95,110,140));
+    int r = size >= 34 ? 9 : 7;
+    fill_round_rect(c, x, y, size, size, r, RGB565(40, 52, 78));
+    outline_round_rect(c, x, y, size, size, r, 1, RGB565(105, 130, 170));
+    int s = (size - 8) / 2;
+    if (s < 8) s = 8;
     for (int k = 0; k < 4; k++) {
         int app = folder_apps[folder][k];
-        int ix = x + 4 + (k % 2) * 13;
-        int iy = y + 4 + (k / 2) * 13;
-        draw_mini_icon(c, app, ix, iy, 12);
+        int ix = x + 3 + (k % 2) * (s + 2);
+        int iy = y + 3 + (k / 2) * (s + 2);
+        draw_mini_icon(c, app, ix, iy, s);
     }
 }
 
@@ -233,29 +267,62 @@ static int glyph_width(int cp, int scale)
 static int draw_glyph(Canvas *c, int x, int y, int cp, uint16_t col, int scale)
 {
     if (cp < 32) return 0;
+    uint16_t sw = (uint16_t)((col >> 8) | (col << 8));
     if (cp < 128) {
         const uint8_t *g = font_ascii_8x12[cp - 32];
         int oy = y + 2 * scale;
-        for (int r = 0; r < 12; r++) for (int b = 0; b < 8; b++) {
-            if (g[r] & (1 << (7 - b))) fill_rect(c, x + b * scale, oy + r * scale, scale, scale, col);
+        for (int r = 0; r < 12; r++) {
+            int py = oy + r * scale;
+            if (py + scale <= c->y0 || py >= c->y0 + c->h) continue;
+            uint8_t bits = g[r];
+            if (!bits) continue;
+            for (int b = 0; b < 8; b++) {
+                if (!(bits & (1 << (7 - b)))) continue;
+                int px = x + b * scale;
+                for (int dy = 0; dy < scale; dy++) {
+                    int yy = py + dy;
+                    if (yy < c->y0 || yy >= c->y0 + c->h) continue;
+                    uint16_t *row = c->buf + (yy - c->y0) * AIOS_W;
+                    int x0 = px < 0 ? 0 : px, x1 = px + scale > AIOS_W ? AIOS_W : px + scale;
+                    for (int xx = x0; xx < x1; xx++) row[xx] = sw;
+                }
+            }
         }
         return 8 * scale;
     }
     int idx = font_cjk_lookup((uint32_t)cp);
     if (idx < 0) return draw_glyph(c, x, y, '?', col, scale);
     for (int r = 0; r < 16; r++) {
-        uint16_t row = (uint16_t)((font_cjk_bits[idx][r * 2] << 8) | font_cjk_bits[idx][r * 2 + 1]);
-        if (!row) continue;
-        for (int b = 0; b < 16; b++) if (row & (1 << (15 - b)))
-            fill_rect(c, x + b * scale, y + r * scale, scale, scale, col);
+        int py = y + r * scale;
+        if (py + scale <= c->y0 || py >= c->y0 + c->h) continue;
+        uint16_t rowbits = (uint16_t)((font_cjk_bits[idx][r * 2] << 8) | font_cjk_bits[idx][r * 2 + 1]);
+        if (!rowbits) continue;
+        for (int b = 0; b < 16; b++) {
+            if (!(rowbits & (1 << (15 - b)))) continue;
+            int px = x + b * scale;
+            for (int dy = 0; dy < scale; dy++) {
+                int yy = py + dy;
+                if (yy < c->y0 || yy >= c->y0 + c->h) continue;
+                uint16_t *row = c->buf + (yy - c->y0) * AIOS_W;
+                int x0 = px < 0 ? 0 : px, x1 = px + scale > AIOS_W ? AIOS_W : px + scale;
+                for (int xx = x0; xx < x1; xx++) row[xx] = sw;
+            }
+        }
     }
     return 16 * scale;
 }
+
+static int text_width(const char *text, int scale);
 
 static int draw_text(Canvas *c, int x, int y, const char *text, uint16_t col, int scale)
 {
     const char *p = text ? text : "";
     int x0 = x;
+    if (!p[0]) return 0;
+    /* The strip renderer calls every draw routine for every 8-row strip.
+       Skip glyph bit work entirely when the text line is outside this strip. */
+    if (y + 16 * scale <= c->y0 || y >= c->y0 + c->h) return 0;
+    if (x >= AIOS_W) return 0;
     while (*p) {
         int cp = utf8_get(&p);
         if (!cp || cp == '\n' || cp == '\r') break;
@@ -292,6 +359,14 @@ static void draw_shadow_center(Canvas *c, int cx, int y, const char *text, uint1
     int x = cx - w / 2;
     draw_text(c, x + 1, y + 1, text, C_BLACK, 1);
     draw_text(c, x, y, text, col, 1);
+}
+
+static void draw_page_title(Canvas *c, const char *title, const char *right)
+{
+    fill_round_rect(c, 7, 24, 3, 10, 1, C_ACCENT);
+    draw_text(c, 15, 20, title ? title : "", C_TEXT, 1);
+    if (right && right[0]) draw_text(c, AIOS_W - 10 - text_width(right, 1), 20, right, C_DIM, 1);
+    fill_rect(c, 12, 43, AIOS_W - 24, 1, C_LINE);
 }
 
 static int wrap_line_count(const char *text, int width, int scale)
@@ -365,26 +440,25 @@ static void draw_status_bar(Canvas *c)
         int fw = (icon_w - 4) * soc / 100;
         if (fw > 0) fill_rect(c, icon_x + 2, icon_y + 2, fw, icon_h - 4, bcol);
     }
+    fill_rect(c, 0, 17, AIOS_W, 1, C_LINE);
 }
 
-static uint16_t builtin_wallpaper(int id, int x, int y)
+static uint16_t builtin_wallpaper_row(int id, int y)
 {
-    int r = 10, g = 16, b = 28;
+    int r = 8, g = 12, b = 26;
     switch (id) {
     case 0: /* ocean */
-        r = 6 + x / 32; g = 18 + y / 10; b = 42 + y / 4 + x / 24; break;
+        r = 7 + y / 32; g = 12 + y / 18; b = 28 + y / 7; break;
     case 1: /* aurora */
-        r = 22 + y / 10; g = 28 + (x * 3 + y) / 28; b = 60 + y / 5; break;
+        r = 9 + y / 30; g = 24 + y / 12; b = 46 + y / 8; break;
     case 2: /* sunset */
-        if (y < 180) { r = 40 + y / 6; g = 18 + y / 12; b = 55 + y / 12; }
-        else { int t = y - 180; r = 150 + t / 2; g = 55 + t / 4; b = 35 - t / 8; }
+        if (y < 170) { r = 32 + y / 5; g = 18 + y / 14; b = 52 + y / 12; }
+        else { int t = y - 170; r = 122 + t / 3; g = 48 + t / 6; b = 48 - t / 12; }
         break;
     case 3: /* forest */
-        r = 6 + y / 24; g = 38 + y / 7; b = 28 + y / 14; break;
+        r = 6 + y / 40; g = 26 + y / 8; b = 24 + y / 16; break;
     case 4: /* stars */
-        r = 4; g = 6; b = 11;
-        if (((x * 37 + y * 17) % 113) == 0 || ((x * 13 + y * 29) % 251) == 0) { r = 190; g = 205; b = 230; }
-        break;
+        r = 4 + y / 48; g = 6 + y / 40; b = 12 + y / 24; break;
     default: break;
     }
     if (r > 255) r = 255;
@@ -415,8 +489,12 @@ static void fill_wallpaper(Canvas *c, int y0, int h)
     }
     int id = 0;
     if (w[0] == 'b' && w[1] >= '0' && w[1] <= '4') id = w[1] - '0';
-    for (int y = y0; y < y0 + h; y++) for (int x = 0; x < AIOS_W; x++)
-        put_px(c, x, y, builtin_wallpaper(id, x, y));
+    for (int y = y0; y < y0 + h; y++) {
+        uint16_t col = builtin_wallpaper_row(id, y);
+        uint16_t sw = (uint16_t)((col >> 8) | (col << 8));
+        uint16_t *row = c->buf + (y - c->y0) * AIOS_W;
+        for (int x = 0; x < AIOS_W; x++) row[x] = sw;
+    }
 }
 
 /* ------------------------------ list helpers --------------------------- */
@@ -770,7 +848,7 @@ static void open_text_app(int app)
         append_text(ui.text, UI_TEXT_CAP, &l,
             "终端脚本 /scripts/terminal.sh 不存在。\n"
             "在电脑浏览器打开设备网页，进入“脚本”页粘贴命令，即可保存到 /scripts/terminal.sh 并运行。\n"
-            "本机支持：echo ls cd pwd cat rm mkdir touch cp mv df free sh install reboot 等命令。\n");
+            "本机支持：echo ls cd pwd cat rm mkdir touch cp mv df free sh install reboot 等命令；系统命令：sysinfo batt volume bright autolock wifi cfg settime log。\n");
         snprintf(ui.title, sizeof(ui.title), "%s", "终端");
         ui.mode = UI_TEXT;
         return;
@@ -800,7 +878,7 @@ static void open_text_app(int app)
         net_get_ap(ssid, sizeof(ssid), pass, sizeof(pass), apip, sizeof(apip));
         net_get_sta(sip, sizeof(sip), &conn, &rssi);
         append_text(ui.text, UI_TEXT_CAP, &l,
-            "AIOS Passport 1.0\n"
+            "AIOS Passport 1.1.1\n"
             "芯片：ESP32-C3（RISC-V，%d 核，160MHz）\n"
             "内存：可用 %u KB，最大连续块 %u KB，本次最低 %u KB\n"
             "上次重启：%s；累计启动 %u 次\n"
@@ -823,7 +901,7 @@ static void open_text_app(int app)
     }
     case APP_ABOUT:
         append_text(ui.text, UI_TEXT_CAP, &l,
-            "AIOS Passport 1.0\n"
+            "AIOS Passport 1.1.1\n"
             "专为 FoloToy AI Passport 设计的 Phone-style launcher 桌面系统固件。\n"
             "61 个内置应用；主屏两页，包含“工具”“设备”“实用”“游戏”四个文件夹。\n"
             "实用文件夹有 20 个工具（分贝检测、秒表、计算器、换算等），游戏文件夹有 20 个小游戏。\n"
@@ -838,9 +916,9 @@ static void open_text_app(int app)
             "【自动待机锁屏】\n设置 - 显示 - 自动待机锁屏可选关闭/15秒/30秒/1分钟/2分钟/5分钟，默认1分钟；还有“立即锁屏”。在主屏长按 DOWN 可直接熄屏锁定（软件电源键）。空闲到时自动熄屏锁定；按 OK 点亮屏幕并显示大字时间，再按 OK 进入系统回主屏。语音任务进行时不会自动锁屏。\n\n"
             "【桌面】\n第一页 4x3：文件、设置、终端、脚本、安装、壁纸、网页、笔记、工具、设备、实用、游戏；第二页：重启、应用、无线、日志、DeepSeek。工具/设备/实用/游戏是文件夹：实用含20个工具，游戏含20个小游戏；文件夹内上下选择，长按上下跳6项，OK打开，长按OK返回。\n\n"
             "【网络】\n电脑网页的“设置”页可以连接新的 Wi-Fi，连接后会自动保存（最多 8 个）；设备“设置” - “无线网络（切换已保存）”里可以切换已保存网络，切换后设备热点仍保持可用。\n\n"
-            "【DeepSeek】\n在手机网页的 DeepSeek 页保存 API Key，并让设备连上可上网的 Wi-Fi。主屏长按 OK 唤醒并开始录音；DeepSeek 应用内按 OK 开始/停止说话，识别、思考和语音播报自动完成，长按 OK 返回。对话会记住最近几轮，历史记录在手机网页和日志文件里保留。助手可以按指令设置壁纸、安装 /packages 下的 .wo、运行 /scripts 下的脚本。\n\n"
+            "【DeepSeek】\n在手机网页的 DeepSeek 页保存 API Key，并让设备连上可上网的 Wi-Fi。主屏长按 OK 唤醒并开始录音；DeepSeek 应用内按 OK 开始/停止说话，识别、思考和语音播报自动完成，长按 OK 返回。对话会记住最近几轮，历史记录在手机网页和日志文件里保留。助手可以按指令设置壁纸、安装 /packages 下的 .wo、创建 /scripts 下的 .sh 脚本并运行；还可以控制音量、亮度和自动锁屏，查询系统状态，例如“把音量设置到50”；也能读取设备当前时间，并通过 @@ACTION SH 执行本机单行 Shell 命令。创建脚本使用 @@ACTION WRITE /scripts/名字.sh ... @@END 块格式；脚本只能使用本机迷你 Shell 支持的简单命令，不支持 $(...)、管道、dumpsys、settings 等 Android/Linux 语法。\n\n"
             "【文件】\n网页 http://192.168.4.1/ 的“文件”页可以上传/下载/删除；设备文件根目录为 /，内置目录有 /scripts、/packages、/wallpapers、/notes、/apps。\n\n"
-            "【脚本】\n在网页“脚本”页粘贴 sh 脚本，保存到 /scripts 后运行。支持 echo、ls、cd、pwd、cat、rm -rf、mkdir、rmdir、touch、cp、mv、head、tail、wc、df、free、uptime、date、uname、whoami、id、sleep、sh、export、install、reboot、clear、help。路径以 / 为根。\n\n"
+            "【脚本】\n在网页“脚本”页粘贴 sh 脚本，保存到 /scripts 后运行。支持 echo、ls、cd、pwd、cat、rm -rf、mkdir、rmdir、touch、cp、mv、head、tail、wc、df、free、uptime、date、uname、whoami、id、sleep、sh、export、install、reboot、clear、help。系统接口命令：sysinfo/sys、batt/battery、volume/vol、bright/brightness、autolock、wifi/ip、log/dmesg、settime、cfg get/set、heap。autolock 可用值为 0、15、30、60、120、300（0 表示关闭）；brightness 范围 5–100，避免脚本把屏幕设成全黑；cfg set 只允许 volume、brightness、autolock。路径以 / 为根。\n\n"
             "【.wo 安装包】\n.wo 是一个未压缩 ZIP（ZIP_STORED）文件，根目录必须有 olp.sc，并且 olp.sc 必须包含 AIPASSPORT 字样；还需 entry=main.sh（或其它脚本）与可选的 name/id/version；可选 sha256=<入口脚本 SHA-256>，安装时会校验入口脚本。文件管理器和安装应用里选择 .wo 即可安装；网页“安装”页可直接上传安装。\n\n"
             "【壁纸】\n设置 - 壁纸可选择内置壁纸；也可以把 240x320、RGB565 大端原始数据（153600 字节）命名为 .rgb 上传到 /wallpapers，然后在壁纸应用里选择。\n");
         ui.mode = UI_TEXT;
@@ -1214,29 +1292,29 @@ static void draw_home(Canvas *c)
         int col = i % 4, row = i / 4;
         int cx = col * 60 + 30;
         int y = 40 + row * 72;
-        if (i == ui.home_sel) outline_round_rect(c, col * 60 + 8, y - 4, 44, 58, 10, 2, C_WHITE);
+        if (c->y0 >= y + 56 || c->y0 + c->h <= y - 8) continue;
+        if (i == ui.home_sel) {
+            fill_round_rect(c, col * 60 + 6, y - 6, 48, 60, 13, C_SEL);
+            outline_round_rect(c, col * 60 + 6, y - 6, 48, 60, 13, 1, C_ACCENT);
+        }
         const char *label;
         if (cell->folder >= 0) {
-            draw_folder_icon(c, cell->folder, cx - 16, y);
+            draw_folder_icon(c, cell->folder, cx - 16, y, 32);
             label = folder_names[cell->folder];
         } else {
             int app = cell->app;
-            int ix = cx - 16;
-            for (int yy = 0; yy < 32; yy++) {
-                uint32_t mask = app_icon_mask[app][yy];
-                for (int xx = 0; xx < 32; xx++) {
-                    if (mask & (1u << (31 - xx))) put_px(c, ix + xx, y + yy, app_icon_rgb[app][yy * 32 + xx]);
-                }
-            }
+            draw_mini_icon(c, app, cx - 16, y, 32);
             label = app_icon_meta[app].label;
         }
-        draw_shadow_center(c, cx, y + 34, label, i == ui.home_sel ? C_WHITE : RGB565(235,238,245));
+        draw_text_center(c, cx, y + 34, label, i == ui.home_sel ? C_WHITE : C_TEXT, 1);
     }
+    int dot_x = AIOS_W / 2 - 17;
     for (int p = 0; p < HOME_PAGE_COUNT; p++) {
-        int dx = AIOS_W / 2 - (HOME_PAGE_COUNT * 16) / 2 + p * 16 + 8;
-        fill_round_rect(c, dx - 3, 269, 6, 6, 3, p == page ? C_WHITE : RGB565(105,115,132));
+        int w = p == page ? 18 : 6;
+        fill_round_rect(c, dot_x, 270, w, 5, 2, p == page ? C_TEXT : RGB565(80,95,120));
+        dot_x += w + 8;
     }
-    fill_rect(c, 85, 311, 70, 4, RGB565(190,195,205));
+    fill_round_rect(c, 88, 310, 64, 4, 2, RGB565(150,162,185));
 }
 
 static void draw_folder(Canvas *c)
@@ -1246,9 +1324,7 @@ static void draw_folder(Canvas *c)
     int folder = (ui.folder >= 0 && ui.folder < HOME_FOLDER_COUNT) ? ui.folder : 0;
     int count = folder_counts[folder];
     char cnt[24]; snprintf(cnt, sizeof(cnt), "%d/%d", (count ? (ui.folder_sel % count) + 1 : 0), count);
-    draw_text_center(c, AIOS_W / 2, 22, folder_names[folder], C_TEXT, 1);
-    draw_text(c, AIOS_W - 6 - text_width(cnt, 1), 22, cnt, C_DIM, 1);
-    fill_rect(c, 0, 42, AIOS_W, 1, RGB565(32,42,58));
+    draw_page_title(c, folder_names[folder], cnt);
     if (ui.folder_sel < 0 || ui.folder_sel >= count) ui.folder_sel = 0;
     const int top = 48, row_h = 40, visible = 6;
     if (ui.folder_sel < ui.folder_scroll) ui.folder_scroll = ui.folder_sel;
@@ -1260,9 +1336,9 @@ static void draw_folder(Canvas *c)
         if (idx >= count) break;
         int app = folder_apps[folder][idx];
         int y = top + row * row_h;
-        if (idx == ui.folder_sel) fill_round_rect(c, 4, y - 1, AIOS_W - 8, 38, 6, C_SEL);
-        draw_mini_icon(c, app, 10, y + 2, 32);
-        draw_text(c, 50, y + 10, app_icon_meta[app].label, idx == ui.folder_sel ? C_WHITE : C_TEXT, 1);
+        if (idx == ui.folder_sel) fill_round_rect(c, 5, y - 1, AIOS_W - 10, 38, 9, C_SEL);
+        draw_mini_icon(c, app, 12, y + 2, 32);
+        draw_text(c, 54, y + 10, app_icon_meta[app].label, idx == ui.folder_sel ? C_WHITE : C_TEXT, 1);
     }
     draw_text_center(c, AIOS_W / 2, 301, "上下选择  OK打开  长OK返回", C_DIM, 1);
 }
@@ -1271,14 +1347,13 @@ static void draw_networks(Canvas *c)
 {
     fill_rect(c, 0, 0, AIOS_W, AIOS_H, C_BG);
     draw_status_bar(c);
-    draw_text(c, 10, 20, "无线网络", C_TEXT, 1);
-    fill_rect(c, 0, 42, AIOS_W, 1, RGB565(32,42,58));
+    draw_page_title(c, "无线网络", NULL);
     if (ui.nitems == 0) {
         draw_wrapped(c, 8, 62, AIOS_W - 16,
             "还没有已保存的网络。\n先用电脑连接设备热点，打开 http://192.168.4.1/ ，在网页的“设置”里连接一次 Wi-Fi；以后就可以在这里切换。",
             C_TEXT, 1, 16, 0, 13);
     } else {
-        int top = 46, line_h = 19, visible = (300 - top) / line_h;
+        int top = 52, line_h = 24, visible = (300 - top) / line_h;
         if (ui.sel < ui.scroll) ui.scroll = ui.sel;
         if (ui.sel >= ui.scroll + visible) ui.scroll = ui.sel - visible + 1;
         if (ui.scroll < 0) ui.scroll = 0;
@@ -1287,8 +1362,8 @@ static void draw_networks(Canvas *c)
             int idx = ui.scroll + row;
             if (idx >= ui.nitems) break;
             int y = top + row * line_h;
-            if (idx == ui.sel) fill_rect(c, 4, y - 1, AIOS_W - 8, 18, C_SEL);
-            draw_text(c, 10, y, ui.items[idx].label, idx == ui.sel ? C_WHITE : C_TEXT, 1);
+            if (idx == ui.sel) fill_round_rect(c, 5, y - 3, AIOS_W - 10, 23, 8, C_SEL);
+            draw_text(c, 15, y + 1, ui.items[idx].label, idx == ui.sel ? C_WHITE : C_TEXT, 1);
         }
     }
     draw_text(c, 6, 301, "上下选择  OK连接  长OK返回", C_DIM, 1);
@@ -1299,14 +1374,13 @@ static void draw_list(Canvas *c)
     fill_rect(c, 0, 0, AIOS_W, AIOS_H, C_BG);
     draw_status_bar(c);
     const char *label = (ui.app >= 0 && ui.app < APP_COUNT) ? app_icon_meta[ui.app].label : "";
-    draw_text(c, 10, 20, label, C_TEXT, 1);
+    draw_page_title(c, label, NULL);
     if (ui.app == APP_FILES) {
-        int tx = 10 + text_width(label, 1) + 8;
-        if (tx < AIOS_W - 20) draw_text(c, tx, 21, ui.cwd, C_DIM, 1);
+        int tx = 15 + text_width(label, 1) + 8;
+        if (tx < AIOS_W - 20) draw_text(c, tx, 20, ui.cwd, C_DIM, 1);
     }
-    fill_rect(c, 0, 42, AIOS_W, 1, RGB565(32,42,58));
-    int top = 46, line_h = 19, visible = (300 - top) / line_h;
-    if (ui.volume_edit) visible = 11;
+    int top = 52, line_h = 24, visible = (300 - top) / line_h;
+    if (ui.volume_edit) visible = 8;
     if (visible < 1) visible = 1;
     if (ui.sel < ui.scroll) ui.scroll = ui.sel;
     if (ui.sel >= ui.scroll + visible) ui.scroll = ui.sel - visible + 1;
@@ -1317,19 +1391,22 @@ static void draw_list(Canvas *c)
         if (idx >= ui.nitems) break;
         int y = top + row * line_h;
         if (ui.items[idx].kind == IK_HEADER) {
-            draw_text(c, 10, y, ui.items[idx].label, RGB565(100,165,255), 1);
+            draw_text(c, 15, y + 1, ui.items[idx].label, C_ACCENT, 1);
             continue;
         }
-        if (idx == ui.sel) fill_rect(c, 4, y - 1, AIOS_W - 8, 18, C_SEL);
+        if (idx == ui.sel) {
+            fill_round_rect(c, 5, y - 3, AIOS_W - 10, 23, 8, C_SEL);
+            fill_round_rect(c, 8, y + 4, 2, 10, 1, C_ACCENT);
+        }
         uint16_t col = (idx == ui.sel) ? C_WHITE : C_TEXT;
         if (ui.items[idx].value[0] == 0) col = C_DIM;
-        draw_text(c, 10, y, ui.items[idx].label, col, 1);
+        draw_text(c, 15, y + 1, ui.items[idx].label, col, 1);
     }
     if (ui.volume_edit) {
         int v = cfg_get_u8("volume", 70);
         if (v > 100) v = 100;
-        fill_rect(c, 10, 270, 220, 12, C_BAR);
-        fill_rect(c, 10, 270, (220 * v) / 100, 12, C_ACCENT);
+        fill_round_rect(c, 14, 272, 212, 10, 5, C_BAR);
+        fill_round_rect(c, 14, 272, (212 * v) / 100, 10, 5, C_ACCENT);
         draw_text(c, 6, 301, "上下调节音量  OK完成", C_DIM, 1);
     } else {
         draw_text(c, 6, 301, "上下选择  OK进入  长OK返回", C_DIM, 1);
@@ -1355,7 +1432,7 @@ static void draw_deepseek(Canvas *c)
 {
     fill_rect(c, 0, 0, AIOS_W, AIOS_H, C_BG);
     draw_status_bar(c);
-    draw_text(c, 10, 20, "DeepSeek", C_TEXT, 1);
+    draw_page_title(c, "DeepSeek", NULL);
     char st[128], u[512], r[2048];
     ds_voice_snapshot(st, sizeof(st), u, sizeof(u), r, sizeof(r));
     ds_voice_state_t vst = ds_voice_state();
@@ -1400,16 +1477,16 @@ static void draw_text_screen(Canvas *c)
         draw_text_center(c, AIOS_W / 2, 301, "OK 返回", C_DIM, 1);
         return;
     }
-    draw_text(c, 10, 20, ui.title, C_TEXT, 1);
-    fill_rect(c, 0, 42, AIOS_W, 1, RGB565(32,42,58));
-    int width = AIOS_W - 12;
+    draw_page_title(c, ui.title, NULL);
+    fill_round_rect(c, 8, 52, AIOS_W - 16, 238, 12, C_CARD);
+    int width = AIOS_W - 28;
     int total = wrap_line_count(ui.text, width, 1);
-    int visible = (298 - 46) / 16;
+    int visible = (282 - 58) / 20;
     if (visible < 1) visible = 1;
     int max_scroll = total > visible ? total - visible : 0;
     if (ui.text_scroll > max_scroll) ui.text_scroll = max_scroll;
     if (ui.text_scroll < 0) ui.text_scroll = 0;
-    draw_wrapped(c, 6, 46, width, ui.text, C_TEXT, 1, 16, ui.text_scroll, visible);
+    draw_wrapped(c, 14, 58, width, ui.text, C_TEXT, 1, 20, ui.text_scroll, visible);
     draw_text(c, 6, 301, "上下滚动  OK返回", C_DIM, 1);
 }
 
@@ -1552,16 +1629,28 @@ static void render_strip(Canvas *c)
     }
 }
 
-static void ui_render_display(void)
+static void ui_render_region(int want_y0, int want_y1)
 {
     if (ui.mode == UI_LOCK && !ui.lock_clock) return;
-    for (int y = 0; y < AIOS_H; y += AIOS_STRIP_H) {
+    int y0 = want_y0 < 0 ? 0 : want_y0;
+    int y1 = want_y1 > AIOS_H ? AIOS_H : want_y1;
+    if (y1 <= y0) return;
+    int start = (y0 / AIOS_STRIP_H) * AIOS_STRIP_H;
+    int bi = 0;
+    for (int y = start; y < y1; y += AIOS_STRIP_H) {
         int h = AIOS_H - y < AIOS_STRIP_H ? AIOS_H - y : AIOS_STRIP_H;
-        Canvas c = { .buf = s_strip, .y0 = y, .h = h };
+        display_acquire_buffer();
+        Canvas c = { .buf = s_strip[bi], .y0 = y, .h = h };
         render_strip(&c);
-        display_flush(y, h, s_strip);
+        display_submit_async(y, h, s_strip[bi]);
+        bi ^= 1;
     }
     display_wait_idle();
+}
+
+static void ui_render_display(void)
+{
+    ui_render_region(0, AIOS_H);
 }
 
 /* ------------------------------ input ---------------------------------- */
@@ -1760,7 +1849,9 @@ static bool ui_handle_event(input_event_t ev)
 }
 
 static volatile uint32_t s_ui_heartbeat;
+static volatile uint32_t s_last_render_us;
 uint32_t ui_heartbeat_count(void) { return s_ui_heartbeat; }
+uint32_t ui_last_render_ms(void) { return s_last_render_us / 1000; }
 
 static void ui_task(void *arg)
 {
@@ -1775,27 +1866,31 @@ static void ui_task(void *arg)
         BaseType_t got = q ? xQueueReceive(q, &ev, pdMS_TO_TICKS(wait_ms)) : pdFALSE;
         if (!q) vTaskDelay(pdMS_TO_TICKS(wait_ms));
         xSemaphoreTake(s_ui_lock, portMAX_DELAY);
-        bool changed = false;
-        if (got == pdTRUE) changed = ui_handle_event(ev);
+        ui_mode_t prev_mode = ui.mode;
+        int prev_app = ui.app, prev_sel = ui.sel, prev_scroll = ui.scroll;
+        int prev_home_sel = ui.home_sel, prev_home_page = ui.home_page;
+        bool event_changed = false, aux_changed = false;
+        bool nav_only = got == pdTRUE && (ev == INPUT_UP || ev == INPUT_DOWN);
+        if (got == pdTRUE) event_changed = ui_handle_event(ev);
         int64_t now = esp_timer_get_time();
         static int64_t s_last_batt_us = 0;
         if (now - s_last_batt_us >= 5000000) {
             s_last_batt_us = now;
             int bs = battery_soc();
-            if (bs != ui.bat_soc) { ui.bat_soc = bs; changed = true; }
+            if (bs != ui.bat_soc) { ui.bat_soc = bs; aux_changed = true; }
         }
         if (ui.mode == UI_MINIAPP) {
             int ms = mini_refresh_ms(ui.app);
             if (ms > 0 && now - s_last_periodic >= (int64_t)ms * 1000) {
                 s_last_periodic = now;
                 mini_tick(ui.app);
-                changed = true;
+                aux_changed = true;
             }
         } else if (ui.mode == UI_CLOCK || ui.mode == UI_DEEPSEEK || (ui.mode == UI_TIMER && ui.timer_running) || (ui.mode == UI_LOCK && ui.lock_clock)) {
-            if (now - s_last_periodic >= 200000) { s_last_periodic = now; changed = true; }
+            if (now - s_last_periodic >= 200000) { s_last_periodic = now; aux_changed = true; }
         } else {
             int minute = (int)(time(NULL) / 60);
-            if (minute != ui.last_minute) { ui.last_minute = minute; changed = true; }
+            if (minute != ui.last_minute) { ui.last_minute = minute; aux_changed = true; }
         }
         if (ui.mode != UI_LOCK) {
             ds_voice_state_t vst = ds_voice_state();
@@ -1806,11 +1901,37 @@ static void ui_task(void *arg)
                 int alc = autolock_seconds();
                 if (alc > 0 && ui.last_active_us > 0 && now - ui.last_active_us >= (int64_t)alc * 1000000) {
                     ui_lock_now();
-                    changed = false;
+                    event_changed = false;
+                    aux_changed = false;
                 }
             }
         }
-        if (changed) ui_render_display();
+        bool changed = event_changed || aux_changed;
+        if (changed) {
+            bool partial = false;
+            int dy0 = 0, dy1 = AIOS_H;
+            if (nav_only && event_changed && !aux_changed && prev_mode == ui.mode) {
+                if (ui.mode == UI_HOME && ui.home_page == prev_home_page && ui.home_sel != prev_home_sel) {
+                    int a = prev_home_sel / 4, b = ui.home_sel / 4;
+                    if (a > b) { int t = a; a = b; b = t; }
+                    dy0 = 40 + a * 72 - 8;
+                    dy1 = 40 + b * 72 + 56;
+                    partial = true;
+                } else if (ui.mode == UI_LIST && ui.app == prev_app && ui.scroll == prev_scroll && ui.sel != prev_sel) {
+                    int a = prev_sel - ui.scroll, b = ui.sel - ui.scroll;
+                    if (a >= 0 && b >= 0 && a < 10 && b < 10) {
+                        if (a > b) { int t = a; a = b; b = t; }
+                        dy0 = 52 + a * 24 - 5;
+                        dy1 = 52 + b * 24 + 24;
+                        partial = true;
+                    }
+                }
+            }
+            int64_t rt0 = esp_timer_get_time();
+            if (partial) ui_render_region(dy0, dy1);
+            else ui_render_display();
+            s_last_render_us = (uint32_t)(esp_timer_get_time() - rt0);
+        }
         xSemaphoreGive(s_ui_lock);
     }
 }
@@ -1845,9 +1966,9 @@ bool ui_capture_screen_to_file(const char *logical_path)
             ok = true;
             for (int y = 0; y < AIOS_H; y += AIOS_STRIP_H) {
                 int h = AIOS_H - y < AIOS_STRIP_H ? AIOS_H - y : AIOS_STRIP_H;
-                Canvas c = { .buf = s_strip, .y0 = y, .h = h };
+                Canvas c = { .buf = s_strip[0], .y0 = y, .h = h };
                 render_strip(&c);
-                if (fwrite(s_strip, 1, (size_t)AIOS_W * h * 2, f) != (size_t)AIOS_W * h * 2) { ok = false; break; }
+                if (fwrite(s_strip[0], 1, (size_t)AIOS_W * h * 2, f) != (size_t)AIOS_W * h * 2) { ok = false; break; }
             }
             fclose(f);
         }
@@ -1872,6 +1993,6 @@ void ui_start(void)
     ui.bat_soc = -1;
     ui.min_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     s_ui_ready = true;
-    xTaskCreate(ui_task, "ui", 14336, NULL, 4, NULL);
+    xTaskCreate(ui_task, "ui", 16384, NULL, 5, NULL);
     ESP_LOGI(TAG, "UI ready");
 }

@@ -35,12 +35,15 @@
 - **软件电源键**：主屏长按 DOWN 立即熄屏锁定。物理电源键是独立硬件开关，直接控制供电，固件读不到它（约 0.5 秒开机、约 2 秒关机）。
 - **文件管理**：浏览、进入目录、查看文本、运行 `.sh`、安装 `.wo`、删除文件/文件夹。没有 root 权限检查，仅保护文件系统根目录。
 - **网页管理**（HTTP 80）：文件上传/下载/删除、脚本编辑、`.wo` 上传安装、连接 Wi‑Fi、扫描网络、同步时间。全部页面和 API 需要 HTTP Basic 登录：用户名 `admin`，密码为首次启动随机生成的 8 位 PIN，显示在设备“设置 → 网页管理”。
-- **迷你 Shell**：`echo ls cd pwd cat rm mkdir rmdir touch cp mv head tail wc df free uptime date uname whoami id sleep sh export install reboot clear help`；支持引号、分号、注释、`$变量`、重定向、`rm -rf`。Shell 仅在设备本机界面运行；网页执行接口默认禁用。
-- **DeepSeek 语音助手**：网页保存 API Key 到 NVS；设备连接可上网的 2.4 GHz Wi‑Fi 后，主屏长按 OK 唤醒录音，自动完成 ASR、对话和 TTS 播报。历史保存在 `/system/ds_history.jsonl`。助手能按指令设置壁纸、安装已有 `.wo`、运行已有 `.sh`。网页 DeepSeek 页提供“清除 Key”；Key 不会写入日志。
+- **迷你 Shell**：`echo ls cd pwd cat rm mkdir rmdir touch cp mv head tail wc df free uptime date uname whoami id sleep sh export install reboot clear help`；新增 `sysinfo batt volume bright autolock wifi log settime cfg heap` 等系统命令；支持引号、分号、注释、`$变量`、重定向、`rm -rf`。Shell 仅在设备本机界面运行；网页执行接口默认禁用。
+- **软件系统接口**：`main/sysapi.h` 提供 `aios_sysinfo_get`、音量、亮度、自动锁屏读写接口，Shell 系统命令与内置应用共用同一套实现。
+- **DeepSeek 语音助手**：网页保存 API Key 到 NVS；设备连接可上网的 2.4 GHz Wi‑Fi 后，主屏长按 OK 唤醒录音，自动完成 ASR、对话和 TTS 播报。历史保存在 `/system/ds_history.jsonl`。助手能按指令设置壁纸、安装已有 `.wo`、运行已有 `.sh`；还能控制音量、亮度、自动锁屏并查询系统状态，例如“把音量设置到50”；能读取设备当前时间，并通过 `@@ACTION SH <单行命令>` 执行本机迷你 Shell（支持重定向、分号等）；也能通过 `@@ACTION WRITE /scripts/名字.sh ... @@END` 创建脚本并用 `@@ACTION RUN` 运行、读取输出。创建脚本只能使用迷你 Shell 支持的简单命令，不支持 `$(...)`、管道、dumpsys、settings 等 Android/Linux 语法。网页 DeepSeek 页提供“清除 Key”；Key 不会写入日志。
 - **Wi‑Fi**：AP+STA 同时工作。网页设置可保存最多 8 个网络，设备设置可以切换已保存网络；只支持 2.4 GHz/WPA2 个人版网络的 STA 连接。
 - **壁纸**：5 张内置渐变壁纸；支持 `/wallpapers` 下 240×320 RGB565 大端 `.rgb` 文件。
 - **可安装应用**：`.wo` 是未压缩 ZIP（ZIP_STORED），必须带 `olp.sc` 且包含 `AIPASSPORT` 声明；安装到 `/apps/<id>/`。清单里可选写 `center=1`（输出大字居中）和 `sha256=<入口脚本 SHA-256>`（安装时校验入口脚本）；居中测试包见 `samples/hello-center.wo`（运行后中央显示 `hello world`，截图见 `docs/screenshots/hello_world.png`）。示例和打包脚本见 `samples/`、`tools/make_wo.py`。
 - **NVS / FATFS**：NVS 保存壁纸、亮度、Wi‑Fi 和自动锁屏设置；文件保存在 `storage` FATFS 分区。
+
+- **UI v2**：更深的配色、4 列 12 入口主屏、32px 图标、圆角选中卡片和统一标题栏；设置/文件列表加大行距，文本页和小工具/小游戏统一内容卡片；主屏/列表上下导航只重绘受影响区域；显示采用 8 行双缓冲 DMA 流水线，按键消抖约 16ms；字形直写、壁纸按行填充和离屏元素裁剪进一步降低渲染开销。
 
 ## 硬件与分区
 
@@ -59,6 +62,25 @@ slot_b   0x470000  0x390000  (备用槽，保留)
 ```
 
 只刷 AIOS 时写入分区表、otadata 和 slot_a；不写 `0x0` bootloader、`0x10000` factory 和 slot_b。若设备已经不是这套分区布局，先完整备份并确认布局再刷写。
+
+## 系统命令与软件接口
+
+Shell 新增系统命令（`.wo` 应用和本地脚本可直接调用）：
+
+- `sysinfo` / `sys`：堆、最大连续块、上次渲染耗时、运行时间、电池、音量、亮度、自动锁屏、Wi‑Fi、存储
+- `batt` / `battery`：电池百分比
+- `volume [0-100]`、`vol`：读取或设置音量，设置后立即应用
+- `bright [5-100]` / `brightness`：读取或设置背光，最低 5%，避免脚本把屏幕设成全黑
+- `autolock [0|15|30|60|120|300]`：读取或设置自动锁屏秒数，0 为关闭
+- `wifi` / `ip`：STA 连接状态、SSID、IP、RSSI 和 AP 地址（不输出密码）
+- `log` / `dmesg`：读取设备日志
+- `settime <unix-seconds>`：设置系统时间
+- `cfg get <key>` / `cfg set <key> <value>`：读取或设置受支持的系统键（volume、brightness、autolock、boot_count、wifi_ssid、wallpaper；设置只允许 volume、brightness、autolock）
+- `heap`：`free` 的别名
+
+![系统命令测试](docs/screenshots/system_commands.png)
+
+内置 C 接口在 `main/sysapi.h`：`aios_sysinfo_get()`、`aios_volume_get/set()`、`aios_brightness_get/set()`、`aios_autolock_get/set()`。内置应用、Shell 命令和后续的 `.wo` 脚本接口共用这套实现。
 
 ## 构建
 
@@ -94,7 +116,7 @@ python3 tools/gen_assets.py
 
 脚本会先做一份 8 MB 全片备份到 `device-backup-*/`，再写分区表、otadata、slot_a。**备份包含 NVS（Wi‑Fi 密码、DeepSeek API Key 等），请只保留在本地，不要提交或上传。** 刷写前请确认串口和分区布局；需要恢复原厂固件时，用备份或原厂工具恢复。
 
-`dist/aios-passport-1.0-prebuild.zip` 是预编译发布包；`dist/aios-passport-1.0/HASHES.txt` 记录二进制哈希。构建后请以实际 `idf.py build` 产物为准。
+`dist/aios-passport-1.1.1-prebuild.zip` 是预编译发布包；`dist/aios-passport-1.1.1/HASHES.txt` 记录二进制哈希。构建后请以实际 `idf.py build` 产物为准。
 
 ## 首次使用
 

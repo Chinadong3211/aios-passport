@@ -17,7 +17,7 @@ static bool s_ready;
 #define TH_DOWN_MAX 447
 #define TH_OK_MAX   1900
 #define LONG_US     650000
-#define DEBOUNCE_N  3
+#define DEBOUNCE_N  2
 
 static int read_mv(void)
 {
@@ -86,7 +86,7 @@ static void input_task(void *arg)
                 long_sent = true;
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(15));
+        vTaskDelay(pdMS_TO_TICKS(8));
     }
 }
 

@@ -2,6 +2,9 @@
 #include "files.h"
 #include "config.h"
 #include "wo.h"
+#include "sysapi.h"
+#include "web.h"
+#include "battery.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
@@ -34,6 +37,9 @@ typedef struct {
     shell_var_t vars[SHELL_MAX_VARS];
     int nvars;
     int depth;
+    /* Argument scratch lives on the heap with the Shell, not on the UI task stack. */
+    char args[SHELL_MAX_ARGS][SHELL_ARG_LEN];
+    char *argv[SHELL_MAX_ARGS];
 } Shell;
 
 typedef struct {
@@ -61,7 +67,7 @@ static void out_str(Out *o, const char *s) { out_write(o, s, strlen(s)); }
 static void out_nl(Out *o) { out_write(o, "\n", 1); }
 static void out_printf(Out *o, const char *fmt, ...)
 {
-    char tmp[768];
+    char tmp[384];
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
@@ -252,7 +258,21 @@ static void command_help(Out *out)
         "  df                   free               uptime            date\n"
         "  uname                whoami             id                sleep N\n"
         "  sh file              export K=V         install file.wo   reboot\n"
+        "  sysinfo | sys        batt | battery     wifi | ip         log | dmesg\n"
+        "  volume [0-100]       bright [5-100]     autolock [0|15|30|60|120|300]\n"
+        "  cfg get <key>        cfg set <key> <v>  settime <unix>\n"
         "  clear                help\n");
+}
+
+static bool parse_int_arg(const char *s, int *out)
+{
+    if (!s || !*s || !out) return false;
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno || end == s || *end || v < -2147483647L || v > 2147483647L) return false;
+    *out = (int)v;
+    return true;
 }
 
 static bool exec_one(Shell *sh, char *cmd, Out *console, bool *reboot)
@@ -283,8 +303,8 @@ static bool exec_one(Shell *sh, char *cmd, Out *console, bool *reboot)
     int argc = tokenize(cmdpart, toks, SHELL_MAX_ARGS);
     if (argc == 0) { if (rout.fp) fclose(rout.fp); return true; }
 
-    char av_storage[SHELL_MAX_ARGS][SHELL_ARG_LEN];
-    char *argv[SHELL_MAX_ARGS];
+    char (*av_storage)[SHELL_ARG_LEN] = sh->args;
+    char **argv = sh->argv;
     for (int i = 0; i < argc; i++) {
         expand_vars(sh, toks[i], av_storage[i], sizeof(av_storage[i]));
         argv[i] = av_storage[i];
@@ -437,7 +457,7 @@ static bool exec_one(Shell *sh, char *cmd, Out *console, bool *reboot)
         uint64_t total = 0, freeb = 0; files_usage(&total, &freeb);
         out_printf(out, "storage: total=%llu bytes, free=%llu bytes, used=%llu bytes\n",
                    (unsigned long long)total, (unsigned long long)freeb, (unsigned long long)(total - freeb));
-    } else if (!strcmp(c, "free")) {
+    } else if (!strcmp(c, "free") || !strcmp(c, "heap")) {
         out_printf(out, "heap: free=%u bytes, largest=%u bytes\n",
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
@@ -479,6 +499,118 @@ static bool exec_one(Shell *sh, char *cmd, Out *console, bool *reboot)
                 ok = wo_install(logical, msg, sizeof(msg));
                 out_str(out, msg); out_nl(out);
             }
+        }
+    } else if (!strcmp(c, "sysinfo") || !strcmp(c, "sys")) {
+        aios_sysinfo_t si;
+        aios_sysinfo_get(&si);
+        uint64_t used = si.storage_total > si.storage_free ? si.storage_total - si.storage_free : 0;
+        out_printf(out, "AIOS system  heap=%uKB largest=%uKB render=%ums uptime=%us\n",
+                   (unsigned)(si.heap_free / 1024), (unsigned)(si.heap_largest / 1024),
+                   (unsigned)si.render_ms, (unsigned)si.uptime_s);
+        out_printf(out, "battery=%d%% volume=%d%% brightness=%d%% autolock=%ds\n",
+                   si.battery_soc, si.volume, si.brightness, si.autolock_s);
+        out_printf(out, "wifi=%s ssid=%s ip=%s rssi=%ddBm\n",
+                   si.sta_connected ? "connected" : "offline", si.sta_ssid[0] ? si.sta_ssid : "-",
+                   si.sta_ip, si.sta_rssi);
+        out_printf(out, "storage used=%lluKB free=%lluKB\n",
+                   (unsigned long long)(used / 1024), (unsigned long long)(si.storage_free / 1024));
+    } else if (!strcmp(c, "batt") || !strcmp(c, "battery")) {
+        out_printf(out, "battery: %d%%\n", battery_soc());
+    } else if (!strcmp(c, "volume") || !strcmp(c, "vol")) {
+        if (argc >= 2) {
+            int v = 0;
+            if (!parse_int_arg(argv[1], &v) || !aios_volume_set(v)) {
+                out_str(out, "volume: 0..100\n"); ok = false;
+            } else {
+                out_printf(out, "volume: %d%%\n", aios_volume_get());
+            }
+        } else {
+            out_printf(out, "volume: %d%%\n", aios_volume_get());
+        }
+    } else if (!strcmp(c, "bright") || !strcmp(c, "brightness")) {
+        if (argc >= 2) {
+            int v = 0;
+            if (!parse_int_arg(argv[1], &v) || !aios_brightness_set(v)) {
+                out_str(out, "brightness: 5..100\n"); ok = false;
+            } else {
+                out_printf(out, "brightness: %d%%\n", aios_brightness_get());
+            }
+        } else {
+            out_printf(out, "brightness: %d%%\n", aios_brightness_get());
+        }
+    } else if (!strcmp(c, "autolock")) {
+        if (argc >= 2) {
+            int sec = 0;
+            if (!strcmp(argv[1], "off") || !strcmp(argv[1], "0")) {
+                if (!aios_autolock_set(0)) { out_str(out, "autolock: setting failed\n"); ok = false; }
+            } else if (!parse_int_arg(argv[1], &sec) || !aios_autolock_set(sec)) {
+                out_str(out, "autolock: 0|15|30|60|120|300\n"); ok = false;
+            }
+        }
+        if (ok) {
+            int sec = aios_autolock_get();
+            if (sec <= 0) out_str(out, "autolock: off\n");
+            else out_printf(out, "autolock: %ds\n", sec);
+        }
+    } else if (!strcmp(c, "wifi") || !strcmp(c, "ip")) {
+        char apssid[40], appass[80], apip[24], ssid[33], sip[24];
+        bool conn = false; int rssi = 0;
+        net_get_ap(apssid, sizeof(apssid), appass, sizeof(appass), apip, sizeof(apip));
+        net_get_sta(sip, sizeof(sip), &conn, &rssi);
+        cfg_get_str("wifi_ssid", "", ssid, sizeof(ssid));
+        if (conn) out_printf(out, "sta: connected ssid=%s ip=%s rssi=%ddBm\n", ssid[0] ? ssid : "-", sip, rssi);
+        else out_str(out, "sta: offline\n");
+        out_printf(out, "ap: ssid=%s ip=%s\n", apssid, apip);
+    } else if (!strcmp(c, "log") || !strcmp(c, "dmesg")) {
+        const char *lt = log_text();
+        out_str(out, (lt && lt[0]) ? lt : "(no log)\n");
+    } else if (!strcmp(c, "settime")) {
+        if (argc < 2 || !argv[1][0]) {
+            out_str(out, "usage: settime <unix-seconds>\n"); ok = false;
+        } else {
+            char *end = NULL;
+            errno = 0;
+            long long t = strtoll(argv[1], &end, 10);
+            if (errno || end == argv[1] || *end || t < 1700000000LL || t > 4102444800LL) {
+                out_str(out, "settime: invalid time\n"); ok = false;
+            } else {
+                time_set_epoch((time_t)t);
+                char dbuf[64];
+                out_printf(out, "time: %s\n", time_fmt(dbuf, sizeof(dbuf), "%Y-%m-%d %H:%M:%S"));
+            }
+        }
+    } else if (!strcmp(c, "cfg")) {
+        if (argc < 3) {
+            out_str(out, "usage: cfg get <key> | cfg set <key> <value>\n"); ok = false;
+        } else if (!strcmp(argv[1], "get")) {
+            const char *key = argv[2];
+            if (!strcmp(key, "volume")) out_printf(out, "volume=%d%%\n", aios_volume_get());
+            else if (!strcmp(key, "brightness")) out_printf(out, "brightness=%d%%\n", aios_brightness_get());
+            else if (!strcmp(key, "autolock")) out_printf(out, "autolock=%ds\n", aios_autolock_get());
+            else if (!strcmp(key, "boot_count")) out_printf(out, "boot_count=%u\n", (unsigned)cfg_get_u8("boot_count", 0));
+            else if (!strcmp(key, "wifi_ssid") || !strcmp(key, "wallpaper")) {
+                char v[192]; cfg_get_str(key, "", v, sizeof(v));
+                out_printf(out, "%s=%s\n", key, v);
+            } else {
+                out_str(out, "cfg: unsupported key\n"); ok = false;
+            }
+        } else if (!strcmp(argv[1], "set") && argc >= 4) {
+            const char *key = argv[2];
+            int v = 0;
+            if (!strcmp(key, "volume")) {
+                if (!parse_int_arg(argv[3], &v) || !aios_volume_set(v)) { out_str(out, "cfg: volume 0..100\n"); ok = false; }
+            } else if (!strcmp(key, "brightness")) {
+                if (!parse_int_arg(argv[3], &v) || !aios_brightness_set(v)) { out_str(out, "cfg: brightness 5..100\n"); ok = false; }
+            } else if (!strcmp(key, "autolock")) {
+                if (!strcmp(argv[3], "off")) v = 0;
+                else if (!parse_int_arg(argv[3], &v)) v = -1;
+                if (!aios_autolock_set(v)) { out_str(out, "cfg: autolock 0|15|30|60|120|300\n"); ok = false; }
+            } else {
+                out_str(out, "cfg: unsupported key\n"); ok = false;
+            }
+            if (ok) out_str(out, "ok\n");
+        } else {
+            out_str(out, "usage: cfg get <key> | cfg set <key> <value>\n"); ok = false;
         }
     } else if (!strcmp(c, "clear")) {
         if (out == console && out->buf) { out->len = 0; out->buf[0] = 0; out->truncated = false; }

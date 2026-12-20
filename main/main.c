@@ -98,7 +98,7 @@ static void net_task(void *arg)
 
 void app_main(void)
 {
-    printf("\nAIOS Passport 1.0 booting\n");
+    printf("\nAIOS Passport 1.1.1 booting\n");
     cfg_init();
     bsp_audio_set_volume(cfg_get_u8("volume", 70));
     esp_err_t err = files_init();
@@ -125,7 +125,7 @@ void app_main(void)
     ui_start();
     xTaskCreate(wdt_task, "wdt", 2048, NULL, 1, NULL);
     xTaskCreate(net_task, "net", 8192, NULL, 3, NULL);
-    aios_log("AIOS Passport 1.0 started");
+    aios_log("AIOS Passport 1.1.1 started");
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         aios_log("heap free=%u largest=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),

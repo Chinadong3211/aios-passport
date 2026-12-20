@@ -13,9 +13,8 @@
 static const char *TAG = "display";
 static esp_lcd_panel_handle_t s_panel;
 static esp_lcd_panel_io_handle_t s_io;
-static SemaphoreHandle_t s_trans_done;
+static SemaphoreHandle_t s_buf_free;
 static uint8_t s_backlight_pct = 100;
-static bool s_transfer_busy;
 
 #define LCD_CS   1
 #define LCD_SCLK 8
@@ -44,7 +43,7 @@ static bool IRAM_ATTR on_color_done(esp_lcd_panel_io_handle_t io,
                                     esp_lcd_panel_io_event_data_t *edata, void *user_ctx)
 {
     BaseType_t woken = pdFALSE;
-    if (s_trans_done) xSemaphoreGiveFromISR(s_trans_done, &woken);
+    if (s_buf_free) xSemaphoreGiveFromISR(s_buf_free, &woken);
     return woken == pdTRUE;
 }
 
@@ -86,8 +85,8 @@ uint8_t display_get_backlight(void) { return s_backlight_pct; }
 esp_err_t display_init(void)
 {
     display_release_deep_sleep_holds();
-    s_trans_done = xSemaphoreCreateBinary();
-    if (!s_trans_done) return ESP_ERR_NO_MEM;
+    s_buf_free = xSemaphoreCreateCounting(2, 2);
+    if (!s_buf_free) return ESP_ERR_NO_MEM;
 
     spi_bus_config_t bus = {
         .mosi_io_num = LCD_MOSI,
@@ -151,23 +150,25 @@ esp_err_t display_init(void)
     return ESP_OK;
 }
 
+void display_acquire_buffer(void)
+{
+    if (s_buf_free) xSemaphoreTake(s_buf_free, portMAX_DELAY);
+}
+
 void display_wait_idle(void)
 {
-    if (s_transfer_busy && s_trans_done) {
-        xSemaphoreTake(s_trans_done, portMAX_DELAY);
-        s_transfer_busy = false;
+    if (s_buf_free) {
+        xSemaphoreTake(s_buf_free, portMAX_DELAY);
+        xSemaphoreTake(s_buf_free, portMAX_DELAY);
+        xSemaphoreGive(s_buf_free);
+        xSemaphoreGive(s_buf_free);
     }
 }
 
-esp_err_t display_flush(int y0, int height, const void *pixels)
+esp_err_t display_submit_async(int y0, int height, const void *pixels)
 {
     if (!s_panel || y0 < 0 || height <= 0 || y0 + height > AIOS_H) return ESP_ERR_INVALID_ARG;
-    /* Wait until the previous transfer can be overwritten. */
-    display_wait_idle();
-    s_transfer_busy = true;
     esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, 0, y0, AIOS_W, y0 + height, pixels);
-    if (err != ESP_OK) {
-        s_transfer_busy = false;
-    }
+    if (err != ESP_OK && s_buf_free) xSemaphoreGive(s_buf_free);
     return err;
 }

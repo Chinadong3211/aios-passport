@@ -4,6 +4,7 @@ idf_component_register(
         "display.c"
         "config.c"
         "files.c"
+        "sysapi.c"
         "input.c"
         "battery.c"
         "shell.c"

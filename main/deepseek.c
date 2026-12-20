@@ -2,6 +2,7 @@
 #include "config.h"
 #include "files.h"
 #include "wo.h"
+#include "sysapi.h"
 #include "shell.h"
 #include "ui.h"
 #include "web.h"
@@ -10,6 +11,7 @@
 #include "cJSON.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_timer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,6 +169,9 @@ static void list_names(const char *dir, const char *suffix, char *out, size_t ca
 static void build_system_prompt(char *out, size_t cap)
 {
     char wl[220], pk[220], sc[220];
+    char nowbuf[64];
+    if (time_is_set()) time_fmt(nowbuf, sizeof(nowbuf), "%Y-%m-%d %H:%M:%S");
+    else snprintf(nowbuf, sizeof(nowbuf), "尚未同步");
     list_names("/wallpapers", ".rgb", wl, sizeof(wl));
     list_names("/packages", ".wo", pk, sizeof(pk));
     list_names("/scripts", ".sh", sc, sizeof(sc));
@@ -174,10 +179,20 @@ static void build_system_prompt(char *out, size_t cap)
         "你是运行在 AI Passport 掌上设备上的 DeepSeek 语音助手，用简体中文简短、自然、适合朗读的口语回答，不使用 Markdown、列表符号或表情。"
         "需要操作设备时，只把动作作为单独的行输出，不要把动作读进正文："
         "@@ACTION WALLPAPER b0 到 b4 或 @@ACTION WALLPAPER file:文件名；"
-        "@@ACTION INSTALL 包名.wo；@@ACTION RUN 脚本名.sh。"
-        "只有存在对应文件时才使用这些动作。当前可用壁纸：b0,b1,b2,b3,b4%s%s。当前安装包：%s。当前脚本：%s。"
-        "设备数据区只有约1.6MB，避免生成超长内容。",
-        wl[0] ? "," : "", wl[0] ? wl : "(无)", pk[0] ? pk : "(无)", sc[0] ? sc : "(无)");
+        "@@ACTION INSTALL 包名.wo；@@ACTION RUN 脚本名.sh；"
+        "@@ACTION VOLUME 0到100；@@ACTION BRIGHTNESS 5到100；"
+        "@@ACTION AUTOLOCK 0、15、30、60、120或300；@@ACTION STATUS；"
+        "@@ACTION TIME；@@ACTION SH 单行Shell命令。"
+        "这是 ESP32 上的迷你 Shell，不是 Android/Linux：脚本不支持 $(...)、管道、grep、dumpsys、settings、/system/bin/sh。脚本只能逐行使用本机命令：echo、date、batt、volume、bright、autolock、sysinfo、wifi、log、uptime、ls、cat、rm、mkdir、sh 等简单命令。"
+        "创建脚本时不要用 cat 重定向、heredoc 或 <<EOF；必须用块格式：先单独一行 @@ACTION WRITE /scripts/名字.sh，随后逐行写完整脚本，最后单独一行 @@END。"
+        "示例：@@ACTION WRITE /scripts/clock.sh 换行 echo 时间 换行 date 换行 batt 换行 @@END。"
+        "创建后如需运行，再单独一行 @@ACTION RUN 名字.sh。"
+        "只要用户要求修改音量、亮度或自动锁屏，必须输出对应的 @@ACTION 行，不能只在正文声称已完成；动作参数只写阿拉伯数字。"
+        "用户要求执行命令或脚本操作时，用一行 @@ACTION SH 加完整命令；用户问现在时间时，可直接按给定时间回答，也可输出 @@ACTION TIME。"
+        "例如用户说把音量设置到50，就单独输出一行 @@ACTION VOLUME 50。"
+        "只有存在对应文件时才使用壁纸/安装/运行动作。当前可用壁纸：b0,b1,b2,b3,b4%s%s。当前安装包：%s。当前脚本：%s。"
+        "当前设备时间：%s。设备数据区只有约1.6MB，避免生成超长内容。",
+        wl[0] ? "," : "", wl[0] ? wl : "(无)", pk[0] ? pk : "(无)", sc[0] ? sc : "(无)", nowbuf);
 }
 
 static bool http_post_json(const char *url, const char *api_key, const char *body,
@@ -272,14 +287,149 @@ static void trim_spaces(char *s)
     while (n && (s[n-1] == ' ' || s[n-1] == '\t' || s[n-1] == '\r' || s[n-1] == '\n')) s[--n] = 0;
 }
 
+static bool action_parse_int(const char *arg, int *out)
+{
+    if (!arg || !out) return false;
+    while (*arg == ' ' || *arg == '\t') arg++;
+    if (!*arg) return false;
+    char *end = NULL;
+    long v = strtol(arg, &end, 10);
+    if (end == arg) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (strncmp(end, "秒", 3) == 0) end += 3;
+    if (*end == '%') end++;
+    else if (strncmp(end, "％", 3) == 0) end += 3;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end) return false;
+    if (v < -1000000 || v > 1000000) return false;
+    *out = (int)v;
+    return true;
+}
+
+typedef struct {
+    const char *script;
+    const char *file;
+    char *out;
+    size_t cap;
+    bool reboot;
+    bool ok;
+    volatile bool done;
+} ds_shell_job_t;
+
+static void ds_shell_job_task(void *arg)
+{
+    ds_shell_job_t *j = (ds_shell_job_t *)arg;
+    if (j->file) j->ok = shell_run_file(j->file, j->out, j->cap, &j->reboot);
+    else j->ok = shell_run(j->script, j->out, j->cap, &j->reboot);
+    j->done = true;
+    vTaskDelete(NULL);
+}
+
+/* Run Shell in its own 16KB-stack task. HTTP/voice callers have deeper call
+   chains than the UI task, and a long AI-generated command previously could
+   overflow the caller stack and panic. */
+static bool ds_shell_run_big(const char *script, const char *file, char *out, size_t cap, bool *reboot)
+{
+    ds_shell_job_t job = { .script = script, .file = file, .out = out, .cap = cap };
+    if (xTaskCreate(ds_shell_job_task, "ds_shell", 16384, &job, 4, NULL) != pdPASS) return false;
+    while (!job.done) vTaskDelay(pdMS_TO_TICKS(10));
+    if (reboot) *reboot = job.reboot;
+    return job.ok;
+}
+
+static void write_result_append(char *result, size_t cap, size_t *rlen, const char *msg)
+{
+    if (!result || !cap || !msg || !msg[0]) return;
+    if (*rlen && *rlen + 3 < cap) *rlen += (size_t)snprintf(result + *rlen, cap - *rlen, "，");
+    if (*rlen + 1 < cap) *rlen += (size_t)snprintf(result + *rlen, cap - *rlen, "%s", msg);
+}
+
+/* Handle @@ACTION WRITE /scripts/x.sh ... @@END blocks before the normal
+   line-based action parser. Script bodies are never echoed as assistant text. */
+static void preprocess_write_blocks(char *content, char *result, size_t result_cap)
+{
+    size_t rlen = strlen(result);
+    size_t content_cap = strlen(content) + 1;
+    char *clean = malloc(content_cap);
+    if (!clean) return;
+    size_t clen = 0;
+    char *src = content;
+    while (*src) {
+        char *line = src;
+        char *nl = strchr(src, '\n');
+        if (nl) { *nl = 0; src = nl + 1; } else { src = src + strlen(src); }
+        char *ts = line;
+        while (*ts == ' ' || *ts == '\t') ts++;
+        char *te = ts + strlen(ts);
+        while (te > ts && (te[-1] == '\r' || te[-1] == ' ' || te[-1] == '\t')) *--te = 0;
+        bool is_action = !strncasecmp(ts, "@@ACTION", 8) || !strncasecmp(ts, "[ACTION]", 8);
+        char *cmd = ts + 8;
+        if (is_action) { while (*cmd == ' ' || *cmd == '\t') cmd++; }
+        if (is_action && !strncasecmp(cmd, "WRITE", 5) && (cmd[5] == 0 || cmd[5] == ' ' || cmd[5] == '\t')) {
+            char *arg = cmd + 5;
+            while (*arg == ' ' || *arg == '\t') arg++;
+            char path[160]; size_t pl = 0;
+            while (*arg && *arg != ' ' && *arg != '\t' && pl + 1 < sizeof(path)) path[pl++] = *arg++;
+            path[pl] = 0;
+            char logical[256];
+            bool path_ok = false;
+            if (path[0] && !strstr(path, "..") && pl > 3 && !strcasecmp(path + pl - 3, ".sh")) {
+                if (path[0] == '/') path_ok = files_resolve("/", path, logical, sizeof(logical));
+                else {
+                    char raw[220]; snprintf(raw, sizeof(raw), "/scripts/%s", path);
+                    path_ok = files_resolve("/", raw, logical, sizeof(logical));
+                }
+                if (path_ok && strncmp(logical, "/scripts/", 9) != 0) path_ok = false;
+            }
+            char *body = malloc(8193);
+            size_t blen = 0; bool over = false, ended = false;
+            if (body) {
+                while (*src) {
+                    char *bl = src;
+                    char *bnl = strchr(src, '\n');
+                    if (bnl) { *bnl = 0; src = bnl + 1; } else { src = src + strlen(bl); }
+                    char *bs = bl;
+                    while (*bs == ' ' || *bs == '\t') bs++;
+                    if (!strncasecmp(bs, "@@END", 5)) { ended = true; break; }
+                    size_t l = strlen(bl);
+                    if (blen + l + 1 > 8192) { over = true; continue; }
+                    memcpy(body + blen, bl, l); blen += l; body[blen++] = '\n';
+                }
+                body[blen] = 0;
+            }
+            char msg[160];
+            if (body && path_ok && !over && blen > 0) {
+                if (files_write_all(logical, body, blen, false)) {
+                    if (ended) snprintf(msg, sizeof(msg), "脚本已写入：%.110s", logical);
+                    else snprintf(msg, sizeof(msg), "脚本已写入（缺少@@END）：%.90s", logical);
+                } else snprintf(msg, sizeof(msg), "脚本写入失败：%.110s", logical);
+            } else if (over) snprintf(msg, sizeof(msg), "脚本太长，最多8192字节");
+            else if (!path_ok) snprintf(msg, sizeof(msg), "脚本路径无效，必须是 /scripts/名字.sh");
+            else snprintf(msg, sizeof(msg), "脚本内容为空或内存不足");
+            write_result_append(result, result_cap, &rlen, msg);
+            if (body) free(body);
+            continue;
+        }
+        size_t l = strlen(line);
+        if (clen + l + 2 < content_cap) {
+            memcpy(clean + clen, line, l); clen += l;
+            if (nl) clean[clen++] = '\n';
+        }
+    }
+    clean[clen] = 0;
+    strcpy(content, clean);
+    free(clean);
+}
+
 static void exec_actions(char *content, char *result, size_t result_cap)
 {
     result[0] = 0;
+    preprocess_write_blocks(content, result, result_cap);
     char *out = content; /* filtered text is written in-place over content */
     char *line_save = NULL;
     char *buf = strdup(content);
     if (!buf) return;
-    size_t olen = 0, rlen = 0;
+    size_t olen = 0, rlen = strlen(result);
     for (char *line = strtok_r(buf, "\n", &line_save); line; line = strtok_r(NULL, "\n", &line_save)) {
         trim_spaces(line);
         if (!line[0]) continue;
@@ -293,7 +443,7 @@ static void exec_actions(char *content, char *result, size_t result_cap)
         }
         char *cmd = line + (line[0] == '@' ? 8 : 8);
         while (*cmd == ' ' || *cmd == '\t') cmd++;
-        char msg[160] = "";
+        char msg[256] = "";
         if (!strncasecmp(cmd, "WALLPAPER", 9)) {
             char *arg = cmd + 9; while (*arg == ' ' || *arg == '\t') arg++;
             char val[80];
@@ -323,10 +473,79 @@ static void exec_actions(char *content, char *result, size_t result_cap)
                 char p[300]; snprintf(p, sizeof(p), "/scripts/%s", arg);
                 if (files_exists(p)) {
                     char *o = malloc(1024);
-                    if (o) { bool rb = false; shell_run_file(p, o, 1024, &rb); free(o); }
-                    snprintf(msg, sizeof(msg), "脚本 %.80s 已运行", arg);
+                    if (o) {
+                        bool rb = false;
+                        bool okrun = ds_shell_run_big(NULL, p, o, 1024, &rb);
+                        if (rb) sys_reboot_later(500);
+                        char flat[240]; size_t fn = 0;
+                        for (char *q = o; *q && fn + 1 < sizeof(flat); q++) {
+                            if (*q == '\n' || *q == '\r' || *q == '\t') { if (fn && flat[fn-1] != ' ') flat[fn++] = ' '; }
+                            else flat[fn++] = *q;
+                        }
+                        while (fn > 0 && flat[fn-1] == ' ') fn--;
+                        flat[fn] = 0;
+                        if (okrun) {
+                            if (fn) snprintf(msg, sizeof(msg), "脚本 %.60s 输出：%.150s", arg, flat);
+                            else snprintf(msg, sizeof(msg), "脚本 %.80s 已运行，无输出", arg);
+                        } else snprintf(msg, sizeof(msg), "脚本 %.60s 执行失败：%.120s", arg, fn ? flat : "启动失败或内存不足");
+                        free(o);
+                    } else snprintf(msg, sizeof(msg), "内存不足");
                 } else snprintf(msg, sizeof(msg), "脚本不存在");
             } else snprintf(msg, sizeof(msg), "脚本名无效");
+        } else if (!strncasecmp(cmd, "TIME", 4)) {
+            char tb[64];
+            if (time_is_set()) {
+                time_fmt(tb, sizeof(tb), "%Y-%m-%d %H:%M:%S");
+                snprintf(msg, sizeof(msg), "当前时间：%s", tb);
+            } else snprintf(msg, sizeof(msg), "设备时间尚未同步");
+        } else if (!strncasecmp(cmd, "SH", 2)) {
+            char *arg = cmd + 2; while (*arg == ' ' || *arg == '\t') arg++;
+            if (!arg[0]) {
+                snprintf(msg, sizeof(msg), "sh 命令为空");
+            } else if (strlen(arg) > 900) {
+                snprintf(msg, sizeof(msg), "sh 命令过长；创建脚本请用 WRITE 块格式");
+            } else {
+                char *so = malloc(1536);
+                if (!so) snprintf(msg, sizeof(msg), "内存不足");
+                else {
+                    bool rb = false; bool okrun = ds_shell_run_big(arg, NULL, so, 1536, &rb);
+                    if (rb) sys_reboot_later(500);
+                    char flat[240]; size_t n = 0;
+                    for (char *q = so; *q && n + 1 < sizeof(flat); q++) {
+                        if (*q == '\n' || *q == '\r' || *q == '\t') { if (n && flat[n-1] != ' ') flat[n++] = ' '; }
+                        else flat[n++] = *q;
+                    }
+                    while (n > 0 && flat[n-1] == ' ') n--;
+                    flat[n] = 0;
+                    if (n) snprintf(msg, sizeof(msg), "sh: %.180s", flat);
+                    else snprintf(msg, sizeof(msg), okrun ? "sh 已执行，无输出" : "sh 执行失败，无输出");
+                    free(so);
+                }
+            }
+        } else if (!strncasecmp(cmd, "VOLUME", 6)) {
+            char *arg = cmd + 6; while (*arg == ' ' || *arg == '\t') arg++;
+            int v = 0;
+            if (action_parse_int(arg, &v) && aios_volume_set(v)) snprintf(msg, sizeof(msg), "音量已设置到 %d%%", aios_volume_get());
+            else snprintf(msg, sizeof(msg), "音量参数无效，范围为0到100");
+        } else if (!strncasecmp(cmd, "BRIGHTNESS", 10)) {
+            char *arg = cmd + 10; while (*arg == ' ' || *arg == '\t') arg++;
+            int v = 0;
+            if (action_parse_int(arg, &v) && aios_brightness_set(v)) snprintf(msg, sizeof(msg), "亮度已设置到 %d%%", aios_brightness_get());
+            else snprintf(msg, sizeof(msg), "亮度参数无效，范围为5到100");
+        } else if (!strncasecmp(cmd, "AUTOLOCK", 8)) {
+            char *arg = cmd + 8; while (*arg == ' ' || *arg == '\t') arg++;
+            int v = 0;
+            if (action_parse_int(arg, &v) && aios_autolock_set(v)) {
+                if (aios_autolock_get() == 0) snprintf(msg, sizeof(msg), "自动锁屏已关闭");
+                else snprintf(msg, sizeof(msg), "自动锁屏已设置为 %d 秒", aios_autolock_get());
+            } else snprintf(msg, sizeof(msg), "自动锁屏参数无效，可用0、15、30、60、120、300秒");
+        } else if (!strncasecmp(cmd, "STATUS", 6)) {
+            aios_sysinfo_t si;
+            aios_sysinfo_get(&si);
+            snprintf(msg, sizeof(msg), "电量%d%%，音量%d%%，亮度%d%%，自动锁屏%d秒，WiFi%s，可用存储%lluKB",
+                     si.battery_soc, si.volume, si.brightness, si.autolock_s,
+                     si.sta_connected ? "已连接" : "未连接",
+                     (unsigned long long)(si.storage_free / 1024));
         } else snprintf(msg, sizeof(msg), "未知动作");
         if (msg[0] && rlen + strlen(msg) + 4 < result_cap) {
             if (rlen) rlen += (size_t)snprintf(result + rlen, result_cap - rlen, "，");
@@ -347,9 +566,9 @@ bool ds_chat(const char *user_text, char *reply, size_t reply_cap, char *err, si
     bool ok = false;
     char *req = malloc(6144);
     char *resp = malloc(4096);
-    char *sys = malloc(1400);
+    char *sys = malloc(3400);
     if (!req || !resp || !sys) { set_err(err, errcap, "内存不足"); goto out; }
-    build_system_prompt(sys, 1400);
+    build_system_prompt(sys, 3400);
     size_t len = 0;
     len += (size_t)snprintf(req + len, 6144 - len, "{\"model\":\"%s\",\"stream\":false,\"max_tokens\":384,\"messages\":[", DS_MODEL);
     req[len++] = '{'; req[len++] = '"'; req[len++] = 'r'; req[len++] = 'o'; req[len++] = 'l'; req[len++] = 'e'; req[len++] = '"'; req[len++] = ':'; req[len++] = '"'; req[len++] = 's'; req[len++] = 'y'; req[len++] = 's'; req[len++] = 't'; req[len++] = 'e'; req[len++] = 'm'; req[len++] = '"'; req[len++] = ','; req[len++] = '"'; req[len++] = 'c'; req[len++] = 'o'; req[len++] = 'n'; req[len++] = 't'; req[len++] = 'e'; req[len++] = 'n'; req[len++] = 't'; req[len++] = '"'; req[len++] = ':'; req[len++] = '"';
