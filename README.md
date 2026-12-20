@@ -84,6 +84,8 @@ python3 tools/gen_assets.py
 
 ## 刷写
 
+> **本固件不提供 bootloader**：本仓库和 GitHub Release 不包含 `bootloader.bin`，也不提供从 `0x0` 开始的完整合并镜像。使用 GitHub 预编译包前，设备必须已有可用的 ESP32‑C3/FoloToy bootloader；如果设备是空片、bootloader 被擦除或损坏，请自行从 FoloToy 官网/官方渠道下载对应设备的完整固件或 bootloader，或使用官方平台/完整备份恢复。不要使用来源不明的 bootloader。
+
 ```bash
 # 先 source ESP-IDF 的 export.sh，然后：
 ./flash_aios.sh /dev/cu.usbmodemXXXX
